@@ -1,0 +1,178 @@
+package com.veggievoice.ai.navigation
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import com.veggievoice.ai.R
+import com.veggievoice.ai.ui.screens.HomeScreen
+import com.veggievoice.ai.ui.screens.RecipeDetailsScreen
+import com.veggievoice.ai.ui.screens.RecipeResultsScreen
+import com.veggievoice.ai.ui.screens.SavedRecipesScreen
+import com.veggievoice.ai.viewmodel.VeggieVoiceViewModel
+
+@Composable
+fun VeggieVoiceApp(
+    viewModel: VeggieVoiceViewModel,
+    modifier: Modifier = Modifier
+) {
+    val uiState by viewModel.uiState.collectAsState()
+    val backStack = remember { mutableStateListOf<AppScreen>(AppScreen.Home) }
+    val currentScreen = backStack.lastOrNull() ?: AppScreen.Home
+
+    fun navigateTo(screen: AppScreen) {
+        if (backStack.lastOrNull() != screen) {
+            backStack.add(screen)
+        }
+    }
+
+    fun switchTab(tab: AppScreen) {
+        backStack.clear()
+        backStack.add(tab)
+    }
+
+    fun popBack() {
+        if (backStack.size > 1) {
+            backStack.removeAt(backStack.lastIndex)
+        }
+    }
+
+    BackHandler(enabled = backStack.size > 1) {
+        popBack()
+    }
+
+    val showBottomBar = currentScreen is AppScreen.Home || currentScreen is AppScreen.Saved
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            if (showBottomBar) {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface
+                ) {
+                    NavigationBarItem(
+                        selected = currentScreen is AppScreen.Home,
+                        onClick = { switchTab(AppScreen.Home) },
+                        icon = {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_home),
+                                contentDescription = "Home"
+                            )
+                        },
+                        label = { Text("Kitchen") }
+                    )
+
+                    NavigationBarItem(
+                        selected = currentScreen is AppScreen.Saved,
+                        onClick = { switchTab(AppScreen.Saved) },
+                        icon = {
+                            BadgedBox(
+                                badge = {
+                                    if (uiState.savedRecipes.isNotEmpty()) {
+                                        Badge {
+                                            Text(uiState.savedRecipes.size.toString())
+                                        }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (currentScreen is AppScreen.Saved) {
+                                            R.drawable.ic_bookmark_filled
+                                        } else {
+                                            R.drawable.ic_bookmark_outline
+                                        }
+                                    ),
+                                    contentDescription = "Saved Recipes"
+                                )
+                            }
+                        },
+                        label = { Text("Saved") }
+                    )
+                }
+            }
+        }
+    ) { innerPadding ->
+        when (currentScreen) {
+            is AppScreen.Home -> {
+                HomeScreen(
+                    uiState = uiState,
+                    onIngredientInputChange = viewModel::onIngredientInputChanged,
+                    onAddIngredient = viewModel::addIngredientsFromInput,
+                    onQuickAddIngredient = viewModel::addQuickIngredient,
+                    onRemoveIngredient = viewModel::removeIngredient,
+                    onClearIngredients = viewModel::clearAllIngredients,
+                    onSelectCookingTime = viewModel::selectCookingTime,
+                    onFindRecipes = {
+                        if (viewModel.findRecipes()) {
+                            navigateTo(AppScreen.Results)
+                        }
+                    },
+                    onOpenRecipeDetails = { recipeId ->
+                        viewModel.openRecipeDetails(recipeId)
+                        navigateTo(AppScreen.Details(recipeId))
+                    },
+                    onRecordingStarted = viewModel::onRecordingStarted,
+                    onMicrophonePermissionDenied = viewModel::onMicrophonePermissionDenied,
+                    onRecordingError = viewModel::onRecordingError,
+                    onAudioRecorded = viewModel::transcribeRecordedAudio,
+                    modifier = Modifier.padding(innerPadding)
+                )
+            }
+
+            is AppScreen.Results -> {
+                RecipeResultsScreen(
+                    uiState = uiState,
+                    onBack = ::popBack,
+                    onOpenRecipeDetails = { recipeId ->
+                        viewModel.openRecipeDetails(recipeId)
+                        navigateTo(AppScreen.Details(recipeId))
+                    },
+                    onToggleSave = viewModel::toggleSaveRecipe,
+                    onRetryWithTimeLimit = viewModel::retrySearchWithTimeLimit,
+                    modifier = Modifier.padding(innerPadding)
+                )
+            }
+
+            is AppScreen.Details -> {
+                val recipe = uiState.selectedRecipe
+                RecipeDetailsScreen(
+                    recipe = recipe,
+                    userIngredients = uiState.ingredients,
+                    isSaved = recipe != null && recipe.id in uiState.savedRecipeIds,
+                    onBack = ::popBack,
+                    onToggleSave = viewModel::toggleSaveRecipe,
+                    modifier = Modifier.padding(innerPadding)
+                )
+            }
+
+            is AppScreen.Saved -> {
+                SavedRecipesScreen(
+                    savedRecipes = uiState.savedRecipes,
+                    onOpenRecipeDetails = { recipeId ->
+                        viewModel.openRecipeDetails(recipeId)
+                        navigateTo(AppScreen.Details(recipeId))
+                    },
+                    onRemoveSaved = viewModel::removeSavedRecipe,
+                    onExploreRecipes = { switchTab(AppScreen.Home) },
+                    modifier = Modifier.padding(innerPadding)
+                )
+            }
+        }
+    }
+}

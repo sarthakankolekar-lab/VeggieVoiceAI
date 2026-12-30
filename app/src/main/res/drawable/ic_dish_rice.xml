@@ -1,0 +1,32 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="96"
+    android:viewportHeight="96">
+    <path
+        android:fillColor="#E9E3D5"
+        android:pathData="M48,12A36,36 0 1,1 47.99,12Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M48,17A31,31 0 1,1 47.99,17Z" />
+    <!-- Spiced rice base -->
+    <path
+        android:fillColor="#F4DFB6"
+        android:pathData="M48,22A26,26 0 1,1 47.99,22Z" />
+    <!-- Rice grains & veggies -->
+    <path
+        android:fillColor="#E28743"
+        android:pathData="M35,36h6v5h-6zM54,40h6v5h-6zM42,56h6v5h-6z" />
+    <path
+        android:fillColor="#2B6E44"
+        android:pathData="M49,33m-3.5,0a3.5,3.5 0 1,0 7,0a3.5,3.5 0 1,0 -7,0" />
+    <path
+        android:fillColor="#2B6E44"
+        android:pathData="M36,52m-3.5,0a3.5,3.5 0 1,0 7,0a3.5,3.5 0 1,0 -7,0" />
+    <path
+        android:fillColor="#2B6E44"
+        android:pathData="M56,55m-3.5,0a3.5,3.5 0 1,0 7,0a3.5,3.5 0 1,0 -7,0" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M44,44h7v3h-7zM47,50h6v2.5h-6zM38,44h5v2.5h-5z" />
+</vector>

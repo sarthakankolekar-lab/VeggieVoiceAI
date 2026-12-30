@@ -1,0 +1,35 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="96dp"
+    android:height="96dp"
+    android:viewportWidth="96"
+    android:viewportHeight="96">
+    <path
+        android:fillColor="#E8E4D8"
+        android:pathData="M48,12A36,36 0 1,1 47.99,12Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M48,17A31,31 0 1,1 47.99,17Z" />
+    <!-- Golden poha / upma -->
+    <path
+        android:fillColor="#F4C95D"
+        android:pathData="M48,22A26,26 0 1,1 47.99,22Z" />
+    <!-- Peanuts & curry leaves -->
+    <path
+        android:fillColor="#9E5A2A"
+        android:pathData="M39,40m-3,0a3,3 0 1,0 6,0a3,3 0 1,0 -6,0" />
+    <path
+        android:fillColor="#9E5A2A"
+        android:pathData="M56,47m-3,0a3,3 0 1,0 6,0a3,3 0 1,0 -6,0" />
+    <path
+        android:fillColor="#9E5A2A"
+        android:pathData="M44,57m-3,0a3,3 0 1,0 6,0a3,3 0 1,0 -6,0" />
+    <path
+        android:fillColor="#2B6E44"
+        android:pathData="M48,36c-3,0 -5,2 -5,5c2.5,0 4.5,-1.5 5,-5z" />
+    <path
+        android:fillColor="#2B6E44"
+        android:pathData="M50,36c3,0 5,2 5,5c-2.5,0 -4.5,-1.5 -5,-5z" />
+    <path
+        android:fillColor="#E27D3B"
+        android:pathData="M36,51h5v4h-5z" />
+</vector>

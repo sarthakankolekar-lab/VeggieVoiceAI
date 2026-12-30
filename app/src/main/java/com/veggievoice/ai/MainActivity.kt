@@ -1,0 +1,40 @@
+package com.veggievoice.ai
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.viewModels
+import com.veggievoice.ai.data.repository.FastApiGnaniSttService
+import com.veggievoice.ai.data.repository.LocalRecipeMatcher
+import com.veggievoice.ai.data.repository.LocalRecipeRepository
+import com.veggievoice.ai.data.repository.SharedPreferencesSavedRecipesRepository
+import com.veggievoice.ai.navigation.VeggieVoiceApp
+import com.veggievoice.ai.ui.theme.VeggieVoiceAITheme
+import com.veggievoice.ai.viewmodel.VeggieVoiceViewModel
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: VeggieVoiceViewModel by viewModels {
+        val recipeRepository = LocalRecipeRepository()
+        val matcher = LocalRecipeMatcher(recipeRepository)
+        val savedRepository = SharedPreferencesSavedRecipesRepository(applicationContext)
+        val sttService = FastApiGnaniSttService(BuildConfig.BACKEND_BASE_URL)
+        VeggieVoiceViewModel.Factory(
+            recipeRepository = recipeRepository,
+            recommendationService = matcher,
+            savedRecipesRepository = savedRepository,
+            speechToTextService = sttService
+        )
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        setContent {
+            VeggieVoiceAITheme {
+                VeggieVoiceApp(viewModel = viewModel)
+            }
+        }
+    }
+}
