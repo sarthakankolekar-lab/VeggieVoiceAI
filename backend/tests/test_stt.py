@@ -15,7 +15,8 @@ def test_health_endpoint():
     body = response.json()
     assert body["status"] == "ok"
     assert body["stt_provider"] == "gnani-prisma-v3.0"
-    assert body["ollama_model"] == "qwen2.5:1.5b"
+    assert "gemini_model" in body
+    assert "gemini_api_key_configured" in body
 
 
 def test_transcribe_missing_api_key(monkeypatch):
