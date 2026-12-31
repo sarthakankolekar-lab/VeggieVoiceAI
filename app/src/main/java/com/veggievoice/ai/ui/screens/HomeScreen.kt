@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -34,11 +36,9 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.MaterialTheme
@@ -50,22 +50,30 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.veggievoice.ai.R
 import com.veggievoice.ai.audio.WavAudioRecorder
 import com.veggievoice.ai.data.model.Recipe
+import com.veggievoice.ai.ui.components.AssistantStatusBadge
 import com.veggievoice.ai.ui.components.CookingTimeBadge
 import com.veggievoice.ai.ui.components.DifficultyBadge
 import com.veggievoice.ai.ui.components.DishIllustration
+import com.veggievoice.ai.ui.components.SpeechPlaybackControls
+import com.veggievoice.ai.viewmodel.AssistantStatus
 import com.veggievoice.ai.viewmodel.VeggieVoiceUiState
 import kotlinx.coroutines.launch
 import java.io.File
@@ -80,6 +88,7 @@ fun HomeScreen(
     onAddIngredient: () -> Unit,
     onQuickAddIngredient: (String) -> Unit,
     onRemoveIngredient: (String) -> Unit,
+    onRemovePreference: (String) -> Unit,
     onClearIngredients: () -> Unit,
     onSelectCookingTime: (Int) -> Unit,
     onFindRecipes: () -> Unit,
@@ -88,11 +97,17 @@ fun HomeScreen(
     onMicrophonePermissionDenied: () -> Unit,
     onRecordingError: (String) -> Unit,
     onAudioRecorded: (File?) -> Unit,
+    onNewConversation: () -> Unit,
+    onPlaySpeech: (String) -> Unit,
+    onPauseSpeech: () -> Unit,
+    onResumeSpeech: () -> Unit,
+    onStopSpeech: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val audioRecorder = remember(context) { WavAudioRecorder(context) }
+    var showManualEntry by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(audioRecorder) {
         onDispose {
@@ -120,7 +135,7 @@ fun HomeScreen(
     }
 
     fun onMicButtonClick() {
-        if (uiState.isTranscribing) return
+        if (uiState.isTranscribing || uiState.isUnderstandingRequest) return
         if (uiState.isRecording) {
             coroutineScope.launch {
                 val recordedFile = audioRecorder.stopRecording()
@@ -138,6 +153,7 @@ fun HomeScreen(
             }
         }
     }
+
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.TopCenter
@@ -147,68 +163,95 @@ fun HomeScreen(
                 .widthIn(max = 680.dp)
                 .fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             item {
-                BrandHeader()
+                BrandHeader(
+                    showReset = uiState.conversationHistory.isNotEmpty() || uiState.ingredients.isNotEmpty(),
+                    onNewConversation = onNewConversation
+                )
             }
 
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "What do you have in your kitchen?",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = "Add vegetables and pantry items to discover Indian vegetarian recipes you can cook right now.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                VoiceAssistantHeroCard(
+                    uiState = uiState,
+                    onMicClick = ::onMicButtonClick,
+                    onPlaySpeech = onPlaySpeech,
+                    onPauseSpeech = onPauseSpeech,
+                    onResumeSpeech = onResumeSpeech,
+                    onStopSpeech = onStopSpeech
+                )
+            }
+
+            if (uiState.ingredients.isNotEmpty() || uiState.preferences.isNotEmpty()) {
+                item {
+                    DetectedContextCard(
+                        ingredients = uiState.ingredients,
+                        preferences = uiState.preferences,
+                        selectedCookingTime = uiState.selectedCookingTime,
+                        onRemoveIngredient = onRemoveIngredient,
+                        onRemovePreference = onRemovePreference,
+                        onClearAll = onClearIngredients,
+                        onFindRecipes = onFindRecipes
                     )
                 }
             }
 
             item {
-                IngredientEntryCard(
-                    uiState = uiState,
-                    onIngredientInputChange = onIngredientInputChange,
-                    onAddIngredient = onAddIngredient,
-                    onQuickAddIngredient = onQuickAddIngredient,
-                    onRemoveIngredient = onRemoveIngredient,
-                    onClearIngredients = onClearIngredients,
-                    onMicClick = ::onMicButtonClick
-                )
-            }
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Prefer typing or quick edits?",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        TextButton(onClick = { showManualEntry = !showManualEntry }) {
+                            Text(if (showManualEntry) "Hide" else "Edit manually")
+                        }
+                    }
 
-            item {
-                CookingTimeSection(
-                    options = uiState.cookingTimeOptions,
-                    selectedMinutes = uiState.selectedCookingTime,
-                    onSelectCookingTime = onSelectCookingTime
-                )
-            }
+                    AnimatedVisibility(visible = showManualEntry || uiState.inputError != null) {
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            ManualIngredientEntryCard(
+                                uiState = uiState,
+                                onIngredientInputChange = onIngredientInputChange,
+                                onAddIngredient = onAddIngredient,
+                                onQuickAddIngredient = onQuickAddIngredient
+                            )
 
-            item {
-                Button(
-                    onClick = onFindRecipes,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(54.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary
-                    )
-                ) {
-                    Icon(
-                        painter = painterResource(id = R.drawable.ic_search),
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = "Find Recipes",
-                        style = MaterialTheme.typography.titleMedium
-                    )
+                            CookingTimeSection(
+                                options = uiState.cookingTimeOptions,
+                                selectedMinutes = uiState.selectedCookingTime,
+                                onSelectCookingTime = onSelectCookingTime
+                            )
+
+                            Button(
+                                onClick = onFindRecipes,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary
+                                )
+                            ) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_search),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Find Recipes",
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -227,49 +270,359 @@ fun HomeScreen(
 }
 
 @Composable
-private fun BrandHeader() {
+private fun BrandHeader(
+    showReset: Boolean,
+    onNewConversation: () -> Unit
+) {
     Row(
+        modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.primaryContainer,
-            modifier = Modifier.size(44.dp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Image(
-                    painter = painterResource(id = R.drawable.ic_veggie_logo),
-                    contentDescription = "VeggieVoice AI logo",
-                    modifier = Modifier.size(28.dp)
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier.size(44.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ic_veggie_logo),
+                        contentDescription = "VeggieVoice AI logo",
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+            Column {
+                Text(
+                    text = "VeggieVoice AI",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = "Voice-First Vegetarian Cooking Assistant",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary
                 )
             }
         }
-        Column {
+
+        if (showReset) {
+            TextButton(onClick = onNewConversation) {
+                Text("New chat")
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceAssistantHeroCard(
+    uiState: VeggieVoiceUiState,
+    onMicClick: () -> Unit,
+    onPlaySpeech: (String) -> Unit,
+    onPauseSpeech: () -> Unit,
+    onResumeSpeech: () -> Unit,
+    onStopSpeech: () -> Unit
+) {
+    val status = uiState.homeAssistantStatus
+    val isBusy = uiState.isTranscribing || uiState.isUnderstandingRequest
+
+    Surface(
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = if (uiState.isRecording) 2.dp else 1.dp,
+            color = if (uiState.isRecording) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            AssistantStatusBadge(status = status)
+
             Text(
-                text = "VeggieVoice AI",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground
+                text = when (status) {
+                    AssistantStatus.LISTENING -> "I'm listening. Tell me what you have."
+                    AssistantStatus.PROCESSING -> uiState.voiceStatusMessage ?: "Understanding your kitchen..."
+                    AssistantStatus.SPEAKING -> "Speaking suggestion aloud"
+                    AssistantStatus.IDLE -> "Tap the mic and speak naturally"
+                },
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                textAlign = TextAlign.Center
             )
+
             Text(
-                text = "Smart Vegetarian Cooking Assistant",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary
+                text = "Try: \"I have potatoes, tomatoes and onions. Suggest something I can cook in 20 minutes.\"",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
             )
+
+            Spacer(modifier = Modifier.height(2.dp))
+
+            Surface(
+                onClick = onMicClick,
+                enabled = !isBusy,
+                shape = CircleShape,
+                color = when {
+                    uiState.isRecording -> MaterialTheme.colorScheme.errorContainer
+                    isBusy -> MaterialTheme.colorScheme.surfaceVariant
+                    else -> MaterialTheme.colorScheme.primary
+                },
+                tonalElevation = 4.dp,
+                modifier = Modifier.size(92.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    if (isBusy) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(34.dp),
+                            strokeWidth = 3.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    } else {
+                        Icon(
+                            painter = painterResource(
+                                id = if (uiState.isRecording) R.drawable.ic_stop else R.drawable.ic_mic
+                            ),
+                            contentDescription = if (uiState.isRecording) "Stop recording" else "Speak to VeggieVoice AI",
+                            tint = if (uiState.isRecording) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onPrimary
+                            },
+                            modifier = Modifier.size(40.dp)
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = when {
+                    uiState.isRecording -> "Tap to stop & ask"
+                    isBusy -> "Please wait..."
+                    else -> "Tap to speak"
+                },
+                style = MaterialTheme.typography.labelLarge,
+                color = if (uiState.isRecording) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.primary
+                }
+            )
+
+            if (!uiState.lastTranscript.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "You said",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "\"${uiState.lastTranscript}\"",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
+            if (!uiState.assistantReply.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_sparkles),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "VeggieVoice AI",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                        Text(
+                            text = uiState.assistantReply,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        SpeechPlaybackControls(
+                            textToSpeak = uiState.assistantReply,
+                            ttsState = uiState.ttsState,
+                            activeSpeechText = uiState.activeSpeechText,
+                            onPlay = onPlaySpeech,
+                            onPause = onPauseSpeech,
+                            onResume = onResumeSpeech,
+                            onStop = onStopSpeech
+                        )
+                    }
+                }
+            }
+
+            if (!uiState.voiceError.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer
+                ) {
+                    Text(
+                        text = uiState.voiceError,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    )
+                }
+            }
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun IngredientEntryCard(
+private fun DetectedContextCard(
+    ingredients: List<String>,
+    preferences: List<String>,
+    selectedCookingTime: Int,
+    onRemoveIngredient: (String) -> Unit,
+    onRemovePreference: (String) -> Unit,
+    onClearAll: () -> Unit,
+    onFindRecipes: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Understood from your kitchen • $selectedCookingTime min",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                TextButton(onClick = onClearAll) {
+                    Text("Clear")
+                }
+            }
+
+            if (ingredients.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    ingredients.forEach { item ->
+                        InputChip(
+                            selected = true,
+                            onClick = { onRemoveIngredient(item) },
+                            label = { Text(item) },
+                            trailingIcon = {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_close),
+                                    contentDescription = "Remove $item",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = InputChipDefaults.inputChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedTrailingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (preferences.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    preferences.forEach { pref ->
+                        InputChip(
+                            selected = true,
+                            onClick = { onRemovePreference(pref) },
+                            label = { Text(pref) },
+                            trailingIcon = {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_close),
+                                    contentDescription = "Remove $pref",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = InputChipDefaults.inputChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                selectedLabelColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                selectedTrailingIconColor = MaterialTheme.colorScheme.onTertiaryContainer
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (ingredients.isNotEmpty()) {
+                FilledTonalButton(
+                    onClick = onFindRecipes,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_search),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("See Matching Dishes")
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ManualIngredientEntryCard(
     uiState: VeggieVoiceUiState,
     onIngredientInputChange: (String) -> Unit,
     onAddIngredient: () -> Unit,
-    onQuickAddIngredient: (String) -> Unit,
-    onRemoveIngredient: (String) -> Unit,
-    onClearIngredients: () -> Unit,
-    onMicClick: () -> Unit
+    onQuickAddIngredient: (String) -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -291,7 +644,7 @@ private fun IngredientEntryCard(
                     modifier = Modifier.weight(1f),
                     placeholder = {
                         Text(
-                            text = "Potato, tomato, onion, capsicum...",
+                            text = "Potato, tomato, onion...",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -306,40 +659,6 @@ private fun IngredientEntryCard(
                         unfocusedBorderColor = MaterialTheme.colorScheme.outline
                     )
                 )
-
-                FilledTonalIconButton(
-                    onClick = onMicClick,
-                    enabled = !uiState.isTranscribing,
-                    modifier = Modifier.size(54.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = IconButtonDefaults.filledTonalIconButtonColors(
-                        containerColor = if (uiState.isRecording) {
-                            MaterialTheme.colorScheme.errorContainer
-                        } else {
-                            MaterialTheme.colorScheme.primaryContainer
-                        },
-                        contentColor = if (uiState.isRecording) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        }
-                    )
-                ) {
-                    if (uiState.isTranscribing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            strokeWidth = 2.dp
-                        )
-                    } else {
-                        Icon(
-                            painter = painterResource(
-                                id = if (uiState.isRecording) R.drawable.ic_stop else R.drawable.ic_mic
-                            ),
-                            contentDescription = if (uiState.isRecording) "Stop recording" else "Speak ingredients",
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
 
                 FilledTonalButton(
                     onClick = onAddIngredient,
@@ -356,110 +675,12 @@ private fun IngredientEntryCard(
                 }
             }
 
-            if (uiState.isRecording || uiState.isTranscribing || uiState.voiceStatusMessage != null) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (uiState.isRecording) {
-                        MaterialTheme.colorScheme.errorContainer
-                    } else {
-                        MaterialTheme.colorScheme.primaryContainer
-                    }
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            if (uiState.isTranscribing) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                            Text(
-                                text = uiState.voiceStatusMessage.orEmpty(),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (uiState.isRecording) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
-                                }
-                            )
-                        }
-                        if (uiState.isRecording) {
-                            TextButton(onClick = onMicClick) {
-                                Text("Stop")
-                            }
-                        }
-                    }
-                }
-            }
-
-            if (uiState.voiceError != null) {
-                Text(
-                    text = uiState.voiceError,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
-
             if (uiState.inputError != null) {
                 Text(
                     text = uiState.inputError,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.error
                 )
-            }
-
-            if (uiState.ingredients.isNotEmpty()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Your ingredients (${uiState.ingredients.size})",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    TextButton(onClick = onClearIngredients) {
-                        Text("Clear all")
-                    }
-                }
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    uiState.ingredients.forEach { ingredient ->
-                        InputChip(
-                            selected = true,
-                            onClick = { onRemoveIngredient(ingredient) },
-                            label = { Text(ingredient) },
-                            trailingIcon = {
-                                Icon(
-                                    painter = painterResource(id = R.drawable.ic_close),
-                                    contentDescription = "Remove $ingredient",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            colors = InputChipDefaults.inputChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                selectedTrailingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                        )
-                    }
-                }
             }
 
             val remainingSuggestions = quickSuggestions.filterNot { suggestion ->

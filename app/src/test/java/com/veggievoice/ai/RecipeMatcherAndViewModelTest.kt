@@ -1,8 +1,15 @@
 package com.veggievoice.ai
 
+import com.veggievoice.ai.data.model.Difficulty
+import com.veggievoice.ai.data.model.DishVisualType
+import com.veggievoice.ai.data.model.Recipe
+import com.veggievoice.ai.data.model.RecipeIngredient
+import com.veggievoice.ai.data.model.RecipeMatch
 import com.veggievoice.ai.data.repository.InMemorySavedRecipesRepository
 import com.veggievoice.ai.data.repository.LocalRecipeMatcher
 import com.veggievoice.ai.data.repository.LocalRecipeRepository
+import com.veggievoice.ai.data.repository.RemoteRecipeRecommendationService
+import com.veggievoice.ai.data.repository.RemoteRecipeRecommender
 import com.veggievoice.ai.data.repository.SpeechToTextResult
 import com.veggievoice.ai.data.repository.SpeechToTextService
 import com.veggievoice.ai.viewmodel.VeggieVoiceViewModel
@@ -19,12 +26,13 @@ import java.io.IOException
 class RecipeMatcherAndViewModelTest {
 
     private fun createViewModel(
-        sttService: SpeechToTextService? = null
+        sttService: SpeechToTextService? = null,
+        remoteRecommender: RemoteRecipeRecommender? = null
     ): VeggieVoiceViewModel {
         val repo = LocalRecipeRepository()
         val matcher = LocalRecipeMatcher(repo)
         val savedRepo = InMemorySavedRecipesRepository()
-        return VeggieVoiceViewModel(repo, matcher, savedRepo, sttService, Dispatchers.Unconfined)
+        return VeggieVoiceViewModel(repo, matcher, savedRepo, sttService, remoteRecommender, Dispatchers.Unconfined)
     }
 
     @Test
@@ -169,5 +177,102 @@ class RecipeMatcherAndViewModelTest {
         vm.transcribeRecordedAudio(tempAudio)
         assertFalse(vm.uiState.value.isTranscribing)
         assertEquals("Could not reach transcription server", vm.uiState.value.voiceError)
+    }
+
+    @Test
+    fun `remote recipe json parses into Android Recipe and RecipeMatch models`() {
+        val sampleJson = """
+            {
+              "model": "gemini-3.5-flash-lite",
+              "recommendations": [
+                {
+                  "id": "rec_001",
+                  "name": "Aloo Tamatar Jhol",
+                  "description": "Quick potato and tomato curry.",
+                  "ingredients": [
+                    {"name": "potato", "quantity": "2 medium"},
+                    {"name": "tomato", "quantity": "2 medium"}
+                  ],
+                  "steps": ["Boil potatoes.", "Simmer with tomatoes."],
+                  "cooking_time_minutes": 20,
+                  "difficulty": "EASY",
+                  "servings": 2,
+                  "matched_ingredients": ["potato", "tomato"],
+                  "missing_ingredients": ["oil"]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = RemoteRecipeRecommendationService.parseRecommendationsJson(sampleJson)
+        assertEquals(1, parsed.size)
+        val match = parsed.first()
+        assertEquals("rec_001", match.recipe.id)
+        assertEquals("Aloo Tamatar Jhol", match.recipe.name)
+        assertEquals(20, match.recipe.cookingTimeMinutes)
+        assertEquals(Difficulty.EASY, match.recipe.difficulty)
+        assertEquals(2, match.recipe.servings)
+        assertEquals(listOf("potato", "tomato"), match.matchedIngredients)
+        assertEquals(listOf("oil"), match.missingIngredients)
+    }
+
+    @Test
+    fun `remote recommendation success caches recipe for details and saving`() {
+        val remoteMatch = RecipeMatch(
+            recipe = Recipe(
+                id = "gemini_01",
+                name = "Quick Onion Potato Fry",
+                description = "Crispy pan-fried potatoes.",
+                ingredients = listOf(RecipeIngredient("Potato", "2 medium")),
+                steps = listOf("Slice and fry."),
+                cookingTimeMinutes = 20,
+                difficulty = Difficulty.EASY,
+                servings = 2,
+                category = "AI Vegetarian",
+                visualType = DishVisualType.STIR_FRY
+            ),
+            matchedIngredients = listOf("Potato", "Onion"),
+            missingIngredients = listOf("Oil")
+        )
+        val fakeRemote = object : RemoteRecipeRecommender {
+            override suspend fun recommendRecipes(
+                ingredients: List<String>,
+                maxCookingTimeMinutes: Int
+            ): Result<List<RecipeMatch>> = Result.success(listOf(remoteMatch))
+        }
+
+        val vm = createViewModel(remoteRecommender = fakeRemote)
+        vm.addQuickIngredient("Potato")
+        vm.addQuickIngredient("Onion")
+        assertTrue(vm.findRecipes())
+
+        assertFalse(vm.uiState.value.isUsingLocalFallback)
+        assertEquals(1, vm.uiState.value.searchResults.size)
+
+        vm.openRecipeDetails("gemini_01")
+        assertEquals("Quick Onion Potato Fry", vm.uiState.value.selectedRecipe?.name)
+
+        vm.toggleSaveRecipe("gemini_01")
+        assertTrue(vm.uiState.value.savedRecipes.any { it.id == "gemini_01" })
+    }
+
+    @Test
+    fun `remote failure falls back to LocalRecipeMatcher with fallback indicator`() {
+        val failingRemote = object : RemoteRecipeRecommender {
+            override suspend fun recommendRecipes(
+                ingredients: List<String>,
+                maxCookingTimeMinutes: Int
+            ): Result<List<RecipeMatch>> = Result.failure(IOException("Render timeout"))
+        }
+
+        val vm = createViewModel(remoteRecommender = failingRemote)
+        vm.addQuickIngredient("Potato")
+        vm.addQuickIngredient("Tomato")
+        vm.selectCookingTime(30)
+        assertTrue(vm.findRecipes())
+
+        assertTrue(vm.uiState.value.isUsingLocalFallback)
+        assertNotNull(vm.uiState.value.fallbackMessage)
+        assertTrue(vm.uiState.value.searchResults.isNotEmpty())
     }
 }

@@ -5,9 +5,12 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import com.veggievoice.ai.audio.AndroidTtsController
 import com.veggievoice.ai.data.repository.FastApiGnaniSttService
 import com.veggievoice.ai.data.repository.LocalRecipeMatcher
 import com.veggievoice.ai.data.repository.LocalRecipeRepository
+import com.veggievoice.ai.data.repository.RemoteCookingAssistantService
+import com.veggievoice.ai.data.repository.RemoteRecipeRecommendationService
 import com.veggievoice.ai.data.repository.SharedPreferencesSavedRecipesRepository
 import com.veggievoice.ai.navigation.VeggieVoiceApp
 import com.veggievoice.ai.ui.theme.VeggieVoiceAITheme
@@ -20,11 +23,17 @@ class MainActivity : ComponentActivity() {
         val matcher = LocalRecipeMatcher(recipeRepository)
         val savedRepository = SharedPreferencesSavedRecipesRepository(applicationContext)
         val sttService = FastApiGnaniSttService(BuildConfig.BACKEND_BASE_URL)
+        val remoteRecommender = RemoteRecipeRecommendationService(BuildConfig.BACKEND_BASE_URL)
+        val cookingAssistantService = RemoteCookingAssistantService(BuildConfig.BACKEND_BASE_URL)
+        val ttsController = AndroidTtsController(applicationContext)
         VeggieVoiceViewModel.Factory(
             recipeRepository = recipeRepository,
             recommendationService = matcher,
             savedRecipesRepository = savedRepository,
-            speechToTextService = sttService
+            speechToTextService = sttService,
+            remoteRecommendationService = remoteRecommender,
+            cookingAssistantService = cookingAssistantService,
+            speechController = ttsController
         )
     }
 

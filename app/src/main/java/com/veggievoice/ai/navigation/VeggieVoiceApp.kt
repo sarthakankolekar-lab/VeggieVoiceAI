@@ -116,6 +116,7 @@ fun VeggieVoiceApp(
                     onAddIngredient = viewModel::addIngredientsFromInput,
                     onQuickAddIngredient = viewModel::addQuickIngredient,
                     onRemoveIngredient = viewModel::removeIngredient,
+                    onRemovePreference = viewModel::removePreference,
                     onClearIngredients = viewModel::clearAllIngredients,
                     onSelectCookingTime = viewModel::selectCookingTime,
                     onFindRecipes = {
@@ -130,7 +131,17 @@ fun VeggieVoiceApp(
                     onRecordingStarted = viewModel::onRecordingStarted,
                     onMicrophonePermissionDenied = viewModel::onMicrophonePermissionDenied,
                     onRecordingError = viewModel::onRecordingError,
-                    onAudioRecorded = viewModel::transcribeRecordedAudio,
+                    onAudioRecorded = { audioFile ->
+                        viewModel.transcribeRecordedAudio(
+                            audioFile = audioFile,
+                            onRecommendationsReady = { navigateTo(AppScreen.Results) }
+                        )
+                    },
+                    onNewConversation = viewModel::startNewConversation,
+                    onPlaySpeech = viewModel::playSpeech,
+                    onPauseSpeech = viewModel::pauseSpeech,
+                    onResumeSpeech = viewModel::resumeSpeech,
+                    onStopSpeech = viewModel::stopSpeech,
                     modifier = Modifier.padding(innerPadding)
                 )
             }
@@ -145,6 +156,16 @@ fun VeggieVoiceApp(
                     },
                     onToggleSave = viewModel::toggleSaveRecipe,
                     onRetryWithTimeLimit = viewModel::retrySearchWithTimeLimit,
+                    onRecordingStarted = viewModel::onRecordingStarted,
+                    onMicrophonePermissionDenied = viewModel::onMicrophonePermissionDenied,
+                    onRecordingError = viewModel::onRecordingError,
+                    onAudioRecorded = { audioFile ->
+                        viewModel.transcribeRecordedAudio(audioFile = audioFile)
+                    },
+                    onPlaySpeech = viewModel::playSpeech,
+                    onPauseSpeech = viewModel::pauseSpeech,
+                    onResumeSpeech = viewModel::resumeSpeech,
+                    onStopSpeech = viewModel::stopSpeech,
                     modifier = Modifier.padding(innerPadding)
                 )
             }
@@ -153,10 +174,20 @@ fun VeggieVoiceApp(
                 val recipe = uiState.selectedRecipe
                 RecipeDetailsScreen(
                     recipe = recipe,
-                    userIngredients = uiState.ingredients,
+                    uiState = uiState,
                     isSaved = recipe != null && recipe.id in uiState.savedRecipeIds,
                     onBack = ::popBack,
                     onToggleSave = viewModel::toggleSaveRecipe,
+                    onExplainRecipe = viewModel::explainSelectedRecipe,
+                    onAskQuestion = viewModel::askRecipeQuestion,
+                    onRecipeRecordingStarted = viewModel::onRecipeRecordingStarted,
+                    onMicrophonePermissionDenied = viewModel::onMicrophonePermissionDenied,
+                    onRecipeRecordingError = viewModel::onRecipeRecordingError,
+                    onRecipeAudioRecorded = viewModel::transcribeAndAskRecipeQuestion,
+                    onPlaySpeech = viewModel::playSpeech,
+                    onPauseSpeech = viewModel::pauseSpeech,
+                    onResumeSpeech = viewModel::resumeSpeech,
+                    onStopSpeech = viewModel::stopSpeech,
                     modifier = Modifier.padding(innerPadding)
                 )
             }
