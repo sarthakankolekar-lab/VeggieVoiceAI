@@ -114,7 +114,7 @@ class RemoteCookingAssistantService(
             append('}')
         }
 
-        postJson("/api/assistant/understand", body, readTimeoutMs = 45_000).mapCatching { text ->
+        postJson("/api/assistant/understand", body, readTimeoutMs = 60_000).mapCatching { text ->
             parseUnderstandJson(text)
         }
     }
@@ -180,7 +180,7 @@ class RemoteCookingAssistantService(
                 doInput = true
                 doOutput = true
                 useCaches = false
-                connectTimeout = 20_000
+                connectTimeout = 25_000
                 readTimeout = readTimeoutMs
                 setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 setRequestProperty("Accept", "application/json")
@@ -403,7 +403,65 @@ object LocalCookingAssistantFallback {
         "chilli" to "Green Chilli",
         "lemon" to "Lemon",
         "peanuts" to "Peanuts",
-        "coconut" to "Coconut"
+        "coconut" to "Coconut",
+        // Marathi & Hindi (Devanagari)
+        "बटाटे" to "Potato",
+        "बटाटा" to "Potato",
+        "बटाट्या" to "Potato",
+        "आलू" to "Potato",
+        "आलु" to "Potato",
+        "टोमॅटो" to "Tomato",
+        "टमाटर" to "Tomato",
+        "कांदे" to "Onion",
+        "कांदा" to "Onion",
+        "कांद्या" to "Onion",
+        "प्याज" to "Onion",
+        "प्याज़" to "Onion",
+        "ढोबळी मिरची" to "Capsicum",
+        "शिमला मिरची" to "Capsicum",
+        "शिमला मिर्च" to "Capsicum",
+        "वाटाणे" to "Green Peas",
+        "वाटाणा" to "Green Peas",
+        "मटार" to "Green Peas",
+        "मटर" to "Green Peas",
+        "पनीर" to "Paneer",
+        "भेंडी" to "Bhindi",
+        "भिंडी" to "Bhindi",
+        "पालक" to "Spinach",
+        "फ्लॉवर" to "Cauliflower",
+        "फुलगोभी" to "Cauliflower",
+        "गोभी" to "Cauliflower",
+        "गाजर" to "Carrot",
+        "कोबी" to "Cabbage",
+        "पत्तागोभी" to "Cabbage",
+        "वांगी" to "Brinjal",
+        "बैंगन" to "Brinjal",
+        "मशरूम" to "Mushroom",
+        "पोहे" to "Poha",
+        "पोहा" to "Poha",
+        "रवा" to "Rava",
+        "सूजी" to "Rava",
+        "तांदूळ" to "Rice",
+        "चावल" to "Rice",
+        "डाळ" to "Dal",
+        "दाल" to "Dal",
+        "दही" to "Curd",
+        "लसूण" to "Garlic",
+        "लहसुन" to "Garlic",
+        "आले" to "Ginger",
+        "अदरक" to "Ginger",
+        "कोथिंबीर" to "Coriander Leaves",
+        "धनिया" to "Coriander Leaves",
+        "हिरवी मिरची" to "Green Chilli",
+        "हरी मिर्च" to "Green Chilli",
+        "मिरची" to "Green Chilli",
+        "मिर्च" to "Green Chilli",
+        "लिंबू" to "Lemon",
+        "नींबू" to "Lemon",
+        "शेंगदाणे" to "Peanuts",
+        "मूंगफली" to "Peanuts",
+        "खोबरे" to "Coconut",
+        "नारियल" to "Coconut"
     )
 
     data class ParsedSpeech(
@@ -426,11 +484,11 @@ object LocalCookingAssistantFallback {
         val updatedPreferences = currentPreferences.toMutableList()
         var updatedTime = currentCookingTimeMinutes
 
-        // Detect cooking time phrases ("in 20 minutes", "only 15 mins", "half an hour", "1 hour")
-        val minuteMatch = Regex("""(\d{1,3})\s*(?:min|mins|minute|minutes)""").find(lower)
-        val hourMatch = Regex("""(\d)\s*(?:hr|hrs|hour|hours)""").find(lower)
+        // Detect cooking time phrases in English, Hindi, and Marathi (e.g., "20 minutes", "20 मिनिटांमध्ये", "15 मिनट में").
+        val minuteMatch = Regex("""(\d{1,3})\s*(?:min|mins|minute|minutes|मिनिटे|मिनिटांत|मिनिटांमध्ये|मिनिट|मिनट)""").find(lower)
+        val hourMatch = Regex("""(\d)\s*(?:hr|hrs|hour|hours|तास|घंटे|घंटा)""").find(lower)
         when {
-            "half an hour" in lower || "half hour" in lower -> updatedTime = 30
+            "half an hour" in lower || "half hour" in lower || "अर्धा तास" in lower || "आधा घंटा" in lower -> updatedTime = 30
             minuteMatch != null -> {
                 updatedTime = (minuteMatch.groupValues[1].toIntOrNull() ?: updatedTime).coerceIn(5, 180)
             }
@@ -439,7 +497,7 @@ object LocalCookingAssistantFallback {
             }
         }
 
-        // Detect exclusions ("without onion", "no garlic", "skip ginger")
+        // Detect exclusions in English ("without onion", "no garlic"), Hindi ("बिना प्याज"), and Marathi ("कांद्याशिवाय").
         val exclusionPattern = Regex("""(?:without|no|avoid|skip|don't use|do not use)\s+([a-z]+(?:\s+[a-z]+)?)""")
         for (match in exclusionPattern.findAll(lower)) {
             val rawTarget = match.groupValues[1].trim()
@@ -447,16 +505,22 @@ object LocalCookingAssistantFallback {
                 rawTarget == key || rawTarget.startsWith("$key ")
             }?.second
             if (matchedKnown != null) {
-                if (updatedExcluded.none { it.equals(matchedKnown, ignoreCase = true) }) {
-                    updatedExcluded.add(matchedKnown)
-                }
-                updatedIngredients.removeAll {
-                    LocalRecipeMatcher.normalizeIngredient(it) == LocalRecipeMatcher.normalizeIngredient(matchedKnown)
-                }
-                val prefLabel = "Without ${matchedKnown.lowercase()}"
-                if (updatedPreferences.none { it.equals(prefLabel, ignoreCase = true) }) {
-                    updatedPreferences.add(prefLabel)
-                }
+                addExclusion(matchedKnown, updatedExcluded, updatedIngredients, updatedPreferences)
+            }
+        }
+        val indicExclusions = listOf(
+            "कांद्याशिवाय" to "Onion",
+            "कांदा नको" to "Onion",
+            "लसूणशिवाय" to "Garlic",
+            "लसूण नको" to "Garlic",
+            "बिना प्याज" to "Onion",
+            "प्याज नहीं" to "Onion",
+            "बिना लहसुन" to "Garlic",
+            "लहसुन नहीं" to "Garlic"
+        )
+        for ((phrase, target) in indicExclusions) {
+            if (phrase in lower) {
+                addExclusion(target, updatedExcluded, updatedIngredients, updatedPreferences)
             }
         }
 
@@ -478,14 +542,23 @@ object LocalCookingAssistantFallback {
             }
         }
 
-        // Detect available ingredients (skip ones mentioned as excluded)
+        // Detect available ingredients (Unicode-safe for Marathi & Hindi Devanagari!)
         val excludedNorms = updatedExcluded.map { LocalRecipeMatcher.normalizeIngredient(it) }.toSet()
         for ((keyword, displayName) in knownIngredients) {
-            val regex = Regex("""\b${Regex.escape(keyword)}\b""")
-            if (regex.containsMatchIn(lower)) {
+            val isAscii = keyword.all { it.code < 128 }
+            val matched = if (isAscii) {
+                Regex("""\b${Regex.escape(keyword)}\b""").containsMatchIn(lower)
+            } else {
+                keyword in lower
+            }
+            if (matched) {
                 val norm = LocalRecipeMatcher.normalizeIngredient(displayName)
-                val isExcludedPhrase = Regex("""(?:without|no|avoid|skip|don't use|do not use)\s+(?:\w+\s+)?${Regex.escape(keyword)}\b""")
-                    .containsMatchIn(lower)
+                val isExcludedPhrase = if (isAscii) {
+                    Regex("""(?:without|no|avoid|skip|don't use|do not use)\s+(?:\w+\s+)?${Regex.escape(keyword)}\b""")
+                        .containsMatchIn(lower)
+                } else {
+                    false
+                }
                 if (!isExcludedPhrase && norm !in excludedNorms) {
                     if (updatedIngredients.none { LocalRecipeMatcher.normalizeIngredient(it) == norm }) {
                         updatedIngredients.add(displayName)
@@ -500,6 +573,24 @@ object LocalCookingAssistantFallback {
             preferences = updatedPreferences,
             cookingTimeMinutes = updatedTime
         )
+    }
+
+    private fun addExclusion(
+        target: String,
+        updatedExcluded: MutableList<String>,
+        updatedIngredients: MutableList<String>,
+        updatedPreferences: MutableList<String>
+    ) {
+        if (updatedExcluded.none { it.equals(target, ignoreCase = true) }) {
+            updatedExcluded.add(target)
+        }
+        updatedIngredients.removeAll {
+            LocalRecipeMatcher.normalizeIngredient(it) == LocalRecipeMatcher.normalizeIngredient(target)
+        }
+        val prefLabel = "Without ${target.lowercase()}"
+        if (updatedPreferences.none { it.equals(prefLabel, ignoreCase = true) }) {
+            updatedPreferences.add(prefLabel)
+        }
     }
 
     fun buildSpokenExplanation(recipe: Recipe): String {

@@ -570,4 +570,30 @@ class CookingAssistantTest {
         assertEquals("en", vm.uiState.value.currentLanguage)
         assertEquals("en-IN", fakeTts.spokenLocales.last())
     }
+
+    @Test
+    fun `fallback parser extracts marathi and hindi ingredients and time from natural speech`() {
+        val marathi = LocalCookingAssistantFallback.parseNaturalLanguageRequest(
+            message = "माझ्याकडे बटाटे आहेत। काहीतरी खायला बनवायचं आहे, तर 20 मिनिटांमध्ये बनेल अशी dish सांग मला।",
+            currentIngredients = emptyList(),
+            currentCookingTimeMinutes = 30,
+            currentPreferences = emptyList(),
+            currentExcludedIngredients = emptyList()
+        )
+        assertTrue("Potato" in marathi.ingredients)
+        assertEquals(20, marathi.cookingTimeMinutes)
+
+        val hindi = LocalCookingAssistantFallback.parseNaturalLanguageRequest(
+            message = "मेरे पास आलू, टमाटर और प्याज हैं। 15 मिनट में बिना प्याज के बताओ।",
+            currentIngredients = emptyList(),
+            currentCookingTimeMinutes = 30,
+            currentPreferences = emptyList(),
+            currentExcludedIngredients = emptyList()
+        )
+        assertTrue("Potato" in hindi.ingredients)
+        assertTrue("Tomato" in hindi.ingredients)
+        assertFalse("Onion" in hindi.ingredients)
+        assertTrue("Onion" in hindi.excludedIngredients)
+        assertEquals(15, hindi.cookingTimeMinutes)
+    }
 }

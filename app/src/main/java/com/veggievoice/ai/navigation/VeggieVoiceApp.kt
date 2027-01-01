@@ -157,6 +157,7 @@ fun VeggieVoiceApp(
                     onResumeSpeech = viewModel::resumeSpeech,
                     onStopSpeech = viewModel::stopSpeech,
                     onRecordingCancelled = viewModel::onRecordingCancelled,
+                    onViewAllResults = { navigateTo(AppScreen.Results) },
                     modifier = Modifier.padding(innerPadding)
                 )
             }

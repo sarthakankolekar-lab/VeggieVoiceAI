@@ -602,7 +602,8 @@ class VeggieVoiceViewModel(
             ingredients = parsed.ingredients,
             excludedIngredients = parsed.excludedIngredients,
             cookingTimeMinutes = parsed.cookingTimeMinutes,
-            matches = fetchedMatches
+            matches = fetchedMatches,
+            languageCode = preDetected.code
         )
         val newHistory = (updatedHistoryWithUser + ConversationMessage("assistant", reply)).takeLast(20)
 
@@ -650,19 +651,30 @@ class VeggieVoiceViewModel(
         ingredients: List<String>,
         excludedIngredients: List<String>,
         cookingTimeMinutes: Int,
-        matches: List<RecipeMatch>
+        matches: List<RecipeMatch>,
+        languageCode: String = "en"
     ): String {
         val ingSummary = ingredients.joinToString(", ")
+        val names = matches.take(3).joinToString(", ") { it.recipe.name }
+        if (matches.isEmpty()) {
+            return when (languageCode) {
+                "hi" -> "$ingSummary के साथ $cookingTimeMinutes मिनट में कोई रेसिपी नहीं मिली। कृपया अधिक समय चुनें या और सामग्री जोड़ें।"
+                "mr" -> "$ingSummary वापरून $cookingTimeMinutes मिनिटांमध्ये कोणतीही रेसिपी सापडली नाही. कृपया जास्त वेळ निवडा किंवा आणखी साहित्य जोडा."
+                "hinglish" -> "$ingSummary se $cookingTimeMinutes minute mein koi dish nahi mili. Thoda zyada time select karein ya aur ingredients add karein."
+                else -> "I noted $ingSummary within $cookingTimeMinutes minutes, but I couldn't find a match. Try allowing more cooking time or adding another ingredient."
+            }
+        }
         val exclusionClause = if (excludedIngredients.isNotEmpty()) {
             " without ${excludedIngredients.joinToString(" or ") { it.lowercase() }}"
         } else {
             ""
         }
-        if (matches.isEmpty()) {
-            return "I noted $ingSummary$exclusionClause within $cookingTimeMinutes minutes, but I couldn't find a match. Try allowing more cooking time or adding another ingredient."
+        return when (languageCode) {
+            "hi" -> "$ingSummary से $cookingTimeMinutes मिनट में आप $names बना सकते हैं। पूरी रेसिपी देखने के लिए किसी डिश पर टैप करें।"
+            "mr" -> "$ingSummary वापरून $cookingTimeMinutes मिनिटांमध्ये तुम्ही $names बनवू शकता. पूर्ण रेसिपीसाठी डिशवर टॅप करा."
+            "hinglish" -> "$ingSummary se $cookingTimeMinutes minute mein aap $names bana sakte hain. Poori recipe ke liye dish par tap karein."
+            else -> "Using $ingSummary$exclusionClause in $cookingTimeMinutes minutes, you can make $names. Tap a dish to hear the full recipe."
         }
-        val names = matches.take(3).joinToString(", ") { it.recipe.name }
-        return "Using $ingSummary$exclusionClause in $cookingTimeMinutes minutes, you can make $names. Tap a dish to hear the full recipe."
     }
 
     fun startNewConversation() {

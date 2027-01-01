@@ -105,6 +105,7 @@ fun HomeScreen(
     onResumeSpeech: () -> Unit,
     onStopSpeech: () -> Unit,
     onRecordingCancelled: () -> Unit = {},
+    onViewAllResults: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -212,24 +213,35 @@ fun HomeScreen(
                 }
             }
 
+            if (uiState.searchResults.isNotEmpty()) {
+                item {
+                    SuggestedDishesSection(
+                        matches = uiState.searchResults,
+                        onOpenRecipeDetails = onOpenRecipeDetails,
+                        onViewAll = onViewAllResults
+                    )
+                }
+            }
+
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Prefer typing or quick edits?",
+                            text = "Dish Recommender",
                             style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onBackground
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.weight(1f)
                         )
                         TextButton(onClick = { showManualEntry = !showManualEntry }) {
-                            Text(if (showManualEntry) "Hide" else "Edit manually")
+                            Text(if (showManualEntry) "Show" else "Hide")
                         }
                     }
 
-                    AnimatedVisibility(visible = showManualEntry || uiState.inputError != null) {
+                    AnimatedVisibility(visible = !showManualEntry || uiState.inputError != null) {
                         Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                             ManualIngredientEntryCard(
                                 uiState = uiState,
@@ -782,6 +794,40 @@ private fun CookingTimeSection(
                         selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer
                     )
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SuggestedDishesSection(
+    matches: List<com.veggievoice.ai.data.model.RecipeMatch>,
+    onOpenRecipeDetails: (String) -> Unit,
+    onViewAll: () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Suggested Dishes (${matches.size})",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onViewAll) {
+                Text("See all", maxLines = 1, softWrap = false)
+            }
+        }
+
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(matches, key = { it.recipe.id }) { match ->
+                PopularRecipeCard(
+                    recipe = match.recipe,
+                    onClick = { onOpenRecipeDetails(match.recipe.id) }
                 )
             }
         }
