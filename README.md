@@ -10,7 +10,6 @@
 ![LLM](https://img.shields.io/badge/AI-Google%20Gemini-8E75B2?logo=googlegemini&logoColor=white)
 
 - **Live Web App (Vercel):** https://veggievoice-ai.vercel.app/
-- **Live Backend (Render):** https://veggievoice-api.onrender.com
 - **Backend Health Check:** [`/health`](https://veggievoice-api.onrender.com/health)
 
 ---
