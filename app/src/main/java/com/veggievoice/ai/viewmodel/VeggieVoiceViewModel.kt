@@ -547,7 +547,7 @@ class VeggieVoiceViewModel(
                 )
             }
             speechController?.speak(turn.reply, finalTtsLocale)
-            if (turn.shouldRecommend && turn.recommendations.isNotEmpty()) {
+            if (turn.recommendations.isNotEmpty()) {
                 onRecommendationsReady?.invoke()
             }
             return

@@ -136,3 +136,53 @@ def test_chat_about_recipe_clamps_next_step_index(monkeypatch):
     body = response.json()
     assert "tomatoes" in body["answer"].lower()
     assert body["next_step_index"] == 2
+
+
+def test_understand_direct_dish_request_always_returns_recommendations(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    gemini_payload = {
+        "reply": "Here is Maggi Noodles. Tap the card to view steps or start Live Cooking.",
+        "ingredients": ["Maggi noodles", "Water"],
+        "excluded_ingredients": [],
+        "preferences": [],
+        "cooking_time_minutes": 10,
+        "should_recommend": False,  # even if Gemini forgets to set True
+        "recommendations": [
+            {
+                **SAMPLE_RECIPE,
+                "name": "Maggi Noodles",
+                "cooking_time_minutes": 6,
+                "ingredients": [
+                    {"name": "Maggi noodles", "quantity": "1 packet"},
+                    {"name": "Water", "quantity": "1.5 cups"},
+                ],
+                "steps": [
+                    "Boil 1.5 cups water in a pan on medium heat for 2 minutes.",
+                    "Add Maggi noodles and tastemaker, cook on medium heat for 3 minutes until soft.",
+                ],
+            }
+        ],
+    }
+    captured = {}
+
+    async def fake_post(url, **kwargs):
+        captured["prompt"] = kwargs["json"]["contents"][0]["parts"][0]["text"]
+        return httpx.Response(
+            status_code=200,
+            json={"candidates": [{"content": {"parts": [{"text": json.dumps(gemini_payload)}]}}]},
+            request=httpx.Request("POST", url),
+        )
+
+    with patch("backend.main.httpx.AsyncClient.post", side_effect=fake_post):
+        response = client.post(
+            "/api/assistant/understand",
+            json={"message": "how to make maggi"},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["should_recommend"] is True
+    assert len(body["recommendations"]) == 1
+    assert body["recommendations"][0]["name"] == "Maggi Noodles"
+    assert "NEVER dump or read out the entire recipe inside `reply`" in captured["prompt"]
+

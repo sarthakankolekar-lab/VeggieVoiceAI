@@ -1129,10 +1129,12 @@ async def understand_user_request(request: AssistantUnderstandRequest) -> dict[s
         "3 to 5 distinct, authentic Indian vegetarian dishes respecting all exclusions, preferences, and `cooking_time_minutes`.\n"
         f"5. Write `reply` as warm, natural spoken {lang_name} (1 to 3 short sentences, no markdown, no bullet symbols) "
         "that briefly confirms what you understood, names the suggested dishes, and notes if an important ingredient is missing.\n"
-        "6. If the user asks how to make a dish (for example 'how to make maggi'), this overrides the sentence limit: "
-        "put a full recipe in `reply` as plain text on separate lines: dish name, 'Ingredients' with one quantity-and-item per line, "
-        "'Steps' numbered 1, 2, 3 (washing and cutting first, then cooking with heat level and minutes), then 'Variations' with 1 or 2 short lines. "
-        "List only ingredients the steps actually use, keep quantities and times realistic for a home kitchen, and use no markdown symbols.\n\n"
+        "6. If the user asks how to make a specific dish (for example 'how to make maggi' or 'tell me the recipe of poha'), "
+        "ALWAYS set `should_recommend` to true and return that dish (plus 1 to 2 simple variations if helpful) inside `recommendations` "
+        "as complete structured recipe object(s) — with realistic `ingredients` (only ingredients the steps actually use, realistic quantities), "
+        "clear `steps` (washing and cutting first, then cooking with heat level and minutes), accurate `prep_time_minutes`, `cooking_time_minutes`, "
+        "`difficulty`, and `serving_suggestions`. Keep `reply` SHORT (1 to 2 spoken sentences confirming the dish and inviting the user to open it "
+        "for the full recipe or Start Live Cooking) — NEVER dump or read out the entire recipe inside `reply`.\n\n"
         f"{_language_instruction_block(lang_code, lang_name)}\n\n"
         f"{_ingredient_accuracy_rules_block(180)}\n"
         "NOTE: Apply the strict time limit using the final updated `cooking_time_minutes` value you return."
@@ -1186,7 +1188,7 @@ async def understand_user_request(request: AssistantUnderstandRequest) -> dict[s
         "excluded_ingredients": final_excluded,
         "preferences": final_preferences,
         "cooking_time_minutes": validated.cooking_time_minutes,
-        "should_recommend": validated.should_recommend and bool(sanitized),
+        "should_recommend": bool(sanitized),
         "recommendations": [item.model_dump() for item in sanitized],
     }
 
