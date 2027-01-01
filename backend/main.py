@@ -1128,7 +1128,11 @@ async def understand_user_request(request: AssistantUnderstandRequest) -> dict[s
         "4. If there is at least one ingredient in `ingredients`, set `should_recommend` to true and return "
         "3 to 5 distinct, authentic Indian vegetarian dishes respecting all exclusions, preferences, and `cooking_time_minutes`.\n"
         f"5. Write `reply` as warm, natural spoken {lang_name} (1 to 3 short sentences, no markdown, no bullet symbols) "
-        "that briefly confirms what you understood, names the suggested dishes, and notes if an important ingredient is missing.\n\n"
+        "that briefly confirms what you understood, names the suggested dishes, and notes if an important ingredient is missing.\n"
+        "6. If the user asks how to make a dish (for example 'how to make maggi'), this overrides the sentence limit: "
+        "put a full recipe in `reply` as plain text on separate lines: dish name, 'Ingredients' with one quantity-and-item per line, "
+        "'Steps' numbered 1, 2, 3 (washing and cutting first, then cooking with heat level and minutes), then 'Variations' with 1 or 2 short lines. "
+        "List only ingredients the steps actually use, keep quantities and times realistic for a home kitchen, and use no markdown symbols.\n\n"
         f"{_language_instruction_block(lang_code, lang_name)}\n\n"
         f"{_ingredient_accuracy_rules_block(180)}\n"
         "NOTE: Apply the strict time limit using the final updated `cooking_time_minutes` value you return."
@@ -1294,7 +1298,11 @@ async def chat_about_recipe(request: AssistantChatRequest) -> dict[str, Any]:
         "2. For substitution questions (e.g. without garlic/onion), give practical vegetarian swaps.\n"
         "3. For 'what should I do next?' (or equivalent in the user's language), give the next logical step and set `next_step_index` to that 0-based step index (clamped to valid steps). Otherwise set `next_step_index` to null or keep current.\n"
         f"4. Write plain spoken {lang_name} only — NO markdown, NO asterisks, NO bullet symbols — ideal for TextToSpeech.\n"
-        "5. Return valid JSON matching the schema."
+        "5. Return valid JSON matching the schema.\n"
+        "6. If the user asks how to make a dish (for example 'how to make maggi'), this overrides the sentence limit: "
+        "put a full recipe in `answer` as plain text on separate lines: dish name, 'Ingredients' with one quantity-and-item per line, "
+        "'Steps' numbered 1, 2, 3 (washing and cutting first, then cooking with heat level and minutes), then 'Variations' with 1 or 2 short lines. "
+        "List only ingredients the steps actually use, keep quantities and times realistic for a home kitchen, and use no markdown symbols.\n"
     )
 
     schema = {

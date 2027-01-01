@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -72,6 +73,7 @@ import com.veggievoice.ai.audio.WavAudioRecorder
 import com.veggievoice.ai.cooking.CookingStepParser
 import com.veggievoice.ai.cooking.CookingTimer
 import com.veggievoice.ai.cooking.CookingTimerStatus
+import com.veggievoice.ai.cooking.needsTimer
 import com.veggievoice.ai.ui.components.AssistantStatusBadge
 import com.veggievoice.ai.viewmodel.VeggieVoiceUiState
 import kotlinx.coroutines.launch
@@ -200,6 +202,7 @@ fun LiveCookingScreen(
     val displayStepNumber = (live.currentStepIndex + 1).coerceAtMost(totalSteps)
     val progress = if (live.isCompleted) 1f else displayStepNumber.toFloat() / totalSteps.toFloat()
     val stepTimer = live.currentStepTimer
+    val timedStep = needsTimer(live.currentStepText)
     val otherActiveTimers = live.activeTimers.filter { it.id != stepTimer?.id }
 
     Scaffold(
@@ -313,7 +316,7 @@ fun LiveCookingScreen(
                                             live.awaitingStepConfirmation -> "Alarm ringing!"
                                             live.isPaused -> "Paused"
                                             stepTimer != null -> "Timer running..."
-                                            else -> suggested.label
+                                            else -> if (timedStep) suggested.label else "Prep"
                                         },
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (live.awaitingStepConfirmation) {
@@ -628,7 +631,18 @@ fun LiveCookingScreen(
                                     }
                                 }
                             }
-                            // 3) READY-TO-START STOPWATCH / TYPABLE TIMER PICKER (ALWAYS VISIBLE!)
+                            // 3) PREP STEP (tap-to-confirm, no timer) OR COOKING STEP (adjustable timer)
+                            else if (!live.isCompleted && !timedStep) {
+                                Button(
+                                    onClick = onConfirmStepDone,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 54.dp),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Text("Yes, done", style = MaterialTheme.typography.titleMedium)
+                                }
+                            }
                             else if (!live.isCompleted) {
                                 Surface(
                                     shape = RoundedCornerShape(18.dp),
@@ -963,80 +977,88 @@ private fun CustomTimerInputRow(
     onDone: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
-    Row(
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        OutlinedButton(
-            onClick = {
-                focusManager.clearFocus()
-                onStepDelta(-60)
-            },
-            shape = CircleShape,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-        ) { Text("-1m", maxLines = 1) }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = minutesText,
+                onValueChange = { raw ->
+                    val digits = raw.filter { it.isDigit() }.take(3)
+                    onMinutesChange(digits)
+                },
+                label = { Text("Min") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.headlineSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                ),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Next
+                ),
+                keyboardActions = KeyboardActions(
+                    onNext = { focusManager.moveFocus(FocusDirection.Right) }
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f)
+            )
 
-        OutlinedTextField(
-            value = minutesText,
-            onValueChange = { raw ->
-                val digits = raw.filter { it.isDigit() }.take(3)
-                onMinutesChange(digits)
-            },
-            label = { Text("Min") },
-            singleLine = true,
-            textStyle = MaterialTheme.typography.headlineSmall.copy(
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            ),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Number,
-                imeAction = ImeAction.Next
-            ),
-            keyboardActions = KeyboardActions(
-                onNext = { focusManager.moveFocus(FocusDirection.Right) }
-            ),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.weight(1f)
-        )
+            Text(
+                text = ":",
+                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.primary
+            )
 
-        Text(
-            text = ":",
-            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.primary
-        )
+            OutlinedTextField(
+                value = secondsText,
+                onValueChange = { raw ->
+                    val digits = raw.filter { it.isDigit() }.take(2)
+                    onSecondsChange(digits)
+                },
+                label = { Text("Sec") },
+                singleLine = true,
+                textStyle = MaterialTheme.typography.headlineSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                ),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done
+                ),
+                keyboardActions = KeyboardActions(
+                    onDone = { onDone() }
+                ),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.weight(1f)
+            )
+        }
 
-        OutlinedTextField(
-            value = secondsText,
-            onValueChange = { raw ->
-                val digits = raw.filter { it.isDigit() }.take(2)
-                onSecondsChange(digits)
-            },
-            label = { Text("Sec") },
-            singleLine = true,
-            textStyle = MaterialTheme.typography.headlineSmall.copy(
-                fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center
-            ),
-            keyboardOptions = KeyboardOptions(
-                keyboardType = KeyboardType.Number,
-                imeAction = ImeAction.Done
-            ),
-            keyboardActions = KeyboardActions(
-                onDone = { onDone() }
-            ),
-            shape = RoundedCornerShape(14.dp),
-            modifier = Modifier.weight(1f)
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(
+                onClick = {
+                    focusManager.clearFocus()
+                    onStepDelta(-60)
+                },
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+            ) { Text("-1m", maxLines = 1) }
 
-        OutlinedButton(
-            onClick = {
-                focusManager.clearFocus()
-                onStepDelta(60)
-            },
-            shape = CircleShape,
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
-        ) { Text("+1m", maxLines = 1) }
+            OutlinedButton(
+                onClick = {
+                    focusManager.clearFocus()
+                    onStepDelta(60)
+                },
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp)
+            ) { Text("+1m", maxLines = 1) }
+        }
     }
 }
 

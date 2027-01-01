@@ -137,6 +137,7 @@ class StabilityAndBugFixTest {
         )
 
         vm.startLiveCooking(timedRecipe)
+        vm.startSuggestedStepTimer()
         assertEquals(SpeechPlaybackState.SPEAKING, vm.uiState.value.ttsState)
         assertEquals(1, vm.uiState.value.liveCooking.timers.size)
         assertEquals(CookingTimerStatus.RUNNING, vm.uiState.value.liveCooking.timers.first().status)

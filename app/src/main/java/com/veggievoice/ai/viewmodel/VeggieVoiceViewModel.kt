@@ -3,6 +3,7 @@ package com.veggievoice.ai.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.veggievoice.ai.cooking.withPrepSteps
 import com.veggievoice.ai.audio.LanguageUtils
 import com.veggievoice.ai.audio.SpeechController
 import com.veggievoice.ai.audio.SpeechPlaybackState
@@ -1259,7 +1260,7 @@ class VeggieVoiceViewModel(
     // -------------------------------------------------------------------------
 
     fun startLiveCooking(recipeOverride: Recipe? = null) {
-        val recipe = recipeOverride ?: _uiState.value.selectedRecipe ?: return
+        val recipe = withPrepSteps(recipeOverride ?: _uiState.value.selectedRecipe ?: return)
         val currentLive = _uiState.value.liveCooking
         // If resuming the same active recipe, preserve its progress and active timers.
         if (currentLive.isActive && currentLive.recipe?.id == recipe.id && !currentLive.isCompleted) {
@@ -2060,49 +2061,8 @@ class VeggieVoiceViewModel(
         val live = _uiState.value.liveCooking
         val recipe = live.recipe ?: return ""
         val stepText = recipe.steps.getOrNull(stepIndex).orEmpty()
-        val parsedTimer = CookingStepParser.extractDuration(stepText)
-        var timerAnnouncement = ""
-
-        if (parsedTimer != null) {
-            val autoId = CookingStepParser.autoTimerId(stepIndex, parsedTimer.durationSeconds)
-            val alreadyExists = live.timers.any { it.id == autoId }
-            if (!alreadyExists) {
-                val now = clockMs()
-                val nextStepText = recipe.steps.getOrNull(stepIndex + 1)
-                val completionMsg = CookingStepParser.buildCompletionMessage(
-                    label = parsedTimer.label,
-                    totalSeconds = parsedTimer.durationSeconds,
-                    nextStepText = nextStepText,
-                    languageCode = langCode
-                )
-                val timer = CookingTimer(
-                    id = autoId,
-                    label = parsedTimer.label,
-                    stepIndex = stepIndex,
-                    totalSeconds = parsedTimer.durationSeconds,
-                    remainingSeconds = parsedTimer.durationSeconds,
-                    endTimeEpochMs = now + parsedTimer.durationSeconds * 1000L,
-                    status = CookingTimerStatus.RUNNING,
-                    completionMessage = completionMsg,
-                    isAutoStarted = true
-                )
-                val sched = alarmScheduler?.scheduleTimer(timer, recipe.name)
-                _uiState.update { state ->
-                    state.copy(
-                        liveCooking = state.liveCooking.copy(
-                            timers = state.liveCooking.timers + timer,
-                            exactAlarmFallbackActive = state.liveCooking.exactAlarmFallbackActive || (sched?.usedExactFallback == true)
-                        )
-                    )
-                }
-                val durSpeech = CookingStepParser.formatDurationSpeech(parsedTimer.durationSeconds, langCode)
-                timerAnnouncement = when (langCode) {
-                    "hi" -> " ${parsedTimer.label} के लिए $durSpeech का टाइमर शुरू किया जा रहा है।"
-                    "mr" -> " ${parsedTimer.label} साठी $durSpeech चा टायमर सुरू केला आहे."
-                    else -> " Starting a $durSpeech timer for ${parsedTimer.label.lowercase()}."
-                }
-            }
-        }
+        // Timers start only when the user taps Start, after adjusting the suggested time.
+        val timerAnnouncement = ""
 
         val message = when (langCode) {
             "hi" -> {
@@ -2200,7 +2160,8 @@ class VeggieVoiceViewModel(
 
     private fun restoreCookingSessionIfAny() {
         val saved = sessionStorage?.load() ?: return
-        val recipe = remoteRecipesById[saved.recipeId] ?: recipeRepository.getRecipeById(saved.recipeId) ?: return
+        val baseRecipe = remoteRecipesById[saved.recipeId] ?: recipeRepository.getRecipeById(saved.recipeId) ?: return
+        val recipe = withPrepSteps(baseRecipe)
         val safeIdx = saved.currentStepIndex.coerceIn(0, (recipe.steps.size - 1).coerceAtLeast(0))
         val exactFallback = alarmScheduler?.let { !it.canScheduleExactAlarms() } ?: false
 

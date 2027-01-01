@@ -11,6 +11,8 @@ import com.veggievoice.ai.cooking.CookingTimerStatus
 import com.veggievoice.ai.cooking.LiveVoiceCommand
 import com.veggievoice.ai.cooking.SavedCookingSession
 import com.veggievoice.ai.cooking.TimerAlarmScheduler
+import com.veggievoice.ai.cooking.needsTimer
+import com.veggievoice.ai.cooking.withPrepSteps
 import com.veggievoice.ai.data.model.Difficulty
 import com.veggievoice.ai.data.model.DishVisualType
 import com.veggievoice.ai.data.model.Recipe
@@ -235,9 +237,15 @@ class LiveCookingModeTest {
         assertTrue(vm.uiState.value.liveCooking.exactAlarmFallbackActive)
         assertTrue(fakeTts.spoken.last().first.contains("Wash and peel the potatoes"))
 
-        // 2. Say Done -> moves to Step 2 and auto-starts 5-minute onion timer
+        // 2. Say Done -> moves to Step 2; timer waits for user to adjust & tap Start (no auto-start)
         vm.handleLiveVoiceCommand("Done")
         assertEquals(1, vm.uiState.value.liveCooking.currentStepIndex)
+        assertTrue(vm.uiState.value.liveCooking.timers.isEmpty())
+        assertEquals(300, vm.uiState.value.liveCooking.suggestedStepDuration.durationSeconds)
+        assertEquals("Onions", vm.uiState.value.liveCooking.suggestedStepDuration.label)
+
+        // User taps Start -> 5-minute onion timer starts
+        vm.startSuggestedStepTimer()
         assertEquals(1, vm.uiState.value.liveCooking.timers.size)
         val onionTimer = vm.uiState.value.liveCooking.timers.first()
         assertEquals(300, onionTimer.totalSeconds)
@@ -340,9 +348,14 @@ class LiveCookingModeTest {
         vm.startLiveCooking(testRecipe)
         assertFalse(vm.uiState.value.liveCooking.awaitingStepConfirmation)
 
-        // User taps Yes, Done -> Step 2 spoken + 5-min timer auto-started
+        // User taps Yes, Done -> Step 2 spoken; timer does NOT auto-start until user taps Start
         vm.confirmStepDone()
         assertEquals(1, vm.uiState.value.liveCooking.currentStepIndex)
+        assertNull(vm.uiState.value.liveCooking.currentStepTimer)
+        assertEquals(300, vm.uiState.value.liveCooking.suggestedStepDuration.durationSeconds)
+
+        // User starts the suggested 5-min timer
+        vm.startSuggestedStepTimer()
         val onionTimer = vm.uiState.value.liveCooking.currentStepTimer!!
         assertEquals(300, onionTimer.totalSeconds)
 
@@ -358,7 +371,7 @@ class LiveCookingModeTest {
         assertEquals(120, vm.uiState.value.liveCooking.currentStepTimer!!.remainingSeconds)
         assertEquals(CookingTimerStatus.RUNNING, vm.uiState.value.liveCooking.currentStepTimer!!.status)
 
-        // Extended timer rings again -> user says "Yes" -> moves to Step 3, speaks it, starts 10-min timer!
+        // Extended timer rings again -> user says "Yes" -> moves to Step 3, speaks it, awaits manual timer Start
         nowMs += 120_000L
         vm.reconcileActiveTimers()
         assertTrue(vm.uiState.value.liveCooking.awaitingStepConfirmation)
@@ -366,7 +379,8 @@ class LiveCookingModeTest {
         vm.handleLiveVoiceCommand("Yes")
         assertFalse(vm.uiState.value.liveCooking.awaitingStepConfirmation)
         assertEquals(2, vm.uiState.value.liveCooking.currentStepIndex)
-        assertEquals(600, vm.uiState.value.liveCooking.currentStepTimer!!.totalSeconds)
+        assertNull(vm.uiState.value.liveCooking.currentStepTimer)
+        assertEquals(600, vm.uiState.value.liveCooking.suggestedStepDuration.durationSeconds)
         assertTrue(fakeTts.spoken.last().first.contains("Simmer the curry for 10 minutes"))
     }
 
@@ -454,5 +468,39 @@ class LiveCookingModeTest {
         assertEquals(1, vm.uiState.value.liveCooking.timers.size)
         assertEquals(240, vm.uiState.value.liveCooking.currentStepTimer!!.totalSeconds)
         assertEquals(CookingTimerStatus.RUNNING, vm.uiState.value.liveCooking.currentStepTimer!!.status)
+    }
+
+    @Test
+    fun `prep steps are prepended from fresh ingredients and never get timers`() {
+        val rawRecipe = testRecipe.copy(
+            ingredients = listOf(
+                RecipeIngredient("Potatoes", "2 medium"),
+                RecipeIngredient("Onion", "1 medium"),
+                RecipeIngredient("Green peas", "1/2 cup"),
+                RecipeIngredient("Turmeric powder", "1/2 tsp"),
+                RecipeIngredient("Oil", "2 tbsp")
+            ),
+            steps = listOf("Heat oil and crackle cumin.", "Sauté onions for 4 minutes.")
+        )
+        val prepared = withPrepSteps(rawRecipe)
+        assertEquals("Wash potatoes, onion, green peas.", prepared.steps[0])
+        assertEquals("Chop potatoes (2 medium).", prepared.steps[1])
+        assertEquals("Chop onion (1 medium).", prepared.steps[2])
+        assertEquals("Heat oil and crackle cumin.", prepared.steps[3])
+        assertEquals(5, prepared.steps.size)
+
+        // Calling twice is idempotent and does not duplicate prep steps
+        assertEquals(prepared.steps, withPrepSteps(prepared).steps)
+
+        // Recipes that already start with Wash are left untouched
+        assertEquals(testRecipe.steps, withPrepSteps(testRecipe).steps)
+
+        // Only real cooking/waiting steps get timers
+        assertFalse(needsTimer("Wash potatoes, onion."))
+        assertFalse(needsTimer("Chop onion (1 medium)."))
+        assertFalse(needsTimer("Add salt and mix well."))
+        assertTrue(needsTimer("Heat oil and crackle cumin."))
+        assertTrue(needsTimer("Sauté onions for 4 minutes."))
+        assertTrue(needsTimer("Simmer the curry for 10 minutes."))
     }
 }
