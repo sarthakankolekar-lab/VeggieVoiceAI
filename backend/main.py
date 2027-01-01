@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 from typing import Any, Literal, Optional
 
 import httpx
@@ -40,6 +41,8 @@ app.add_middleware(
 class RecipeRecommendRequest(BaseModel):
     ingredients: list[str] = Field(min_length=1)
     max_cooking_time_minutes: int = Field(default=30, ge=5, le=180)
+    language: Optional[str] = Field(default=None)
+    stt_language_code: Optional[str] = Field(default=None)
 
 
 class RecipeIngredientItem(BaseModel):
@@ -52,10 +55,14 @@ class RecommendedRecipeItem(BaseModel):
     name: str = Field(min_length=1)
     description: str = Field(min_length=1)
     ingredients: list[RecipeIngredientItem] = Field(min_length=1)
+    optional_ingredients: list[RecipeIngredientItem] = Field(default_factory=list)
     steps: list[str] = Field(min_length=1)
+    prep_time_minutes: int = Field(default=0, ge=0, le=120)
     cooking_time_minutes: int = Field(ge=1, le=180)
     difficulty: Literal["EASY", "MEDIUM", "HARD"]
     servings: int = Field(ge=1, le=20)
+    serving_suggestions: str = Field(default="")
+    missing_note: str = Field(default="")
     matched_ingredients: list[str] = Field(default_factory=list)
     missing_ingredients: list[str] = Field(default_factory=list)
 
@@ -214,10 +221,660 @@ def _deduplicate_recipes(recipes: list[RecommendedRecipeItem]) -> list[Recommend
     return unique
 
 
+_NON_VEG_TERMS = (
+    "chicken",
+    "mutton",
+    "beef",
+    "pork",
+    "fish",
+    "prawn",
+    "shrimp",
+    "egg",
+    "lamb",
+    "bacon",
+    "ham",
+    "tuna",
+    "salmon",
+    "crab",
+    "lobster",
+    "meat",
+    "keema",
+    "gelatin",
+)
+
+_INGREDIENT_ALIASES = {
+    "aloo": "potato",
+    "tamatar": "tomato",
+    "pyaz": "onion",
+    "pyaaz": "onion",
+    "mirch": "chilli",
+    "chili": "chilli",
+    "chilies": "chilli",
+    "chillies": "chilli",
+    "chilli powder": "chilli powder",
+    "red chilli powder": "chilli powder",
+    "red chili powder": "chilli powder",
+    "lal mirch": "chilli powder",
+    "lal mirch powder": "chilli powder",
+    "jeera": "cumin",
+    "cumin seeds": "cumin",
+    "haldi": "turmeric",
+    "turmeric powder": "turmeric",
+    "adrak": "ginger",
+    "lahsun": "garlic",
+    "dhaniya": "coriander",
+    "cilantro": "coriander",
+    "coriander leaves": "coriander",
+    "palak": "spinach",
+    "gobi": "cauliflower",
+    "gobhi": "cauliflower",
+    "bhindi": "okra",
+    "ladyfinger": "okra",
+    "lady finger": "okra",
+    "bell pepper": "capsicum",
+    "bell peppers": "capsicum",
+    "shimla mirch": "capsicum",
+    "matar": "green peas",
+    "peas": "green peas",
+    "dahi": "curd",
+    "yogurt": "curd",
+    "namak": "salt",
+    "paani": "water",
+    "pani": "water",
+    "cooking oil": "oil",
+    "vegetable oil": "oil",
+    "mustard oil": "oil",
+    "sooji": "rava",
+    "suji": "rava",
+    "semolina": "rava",
+    # Hindi (Devanagari)
+    "आलू": "potato",
+    "आलु": "potato",
+    "टमाटर": "tomato",
+    "प्याज": "onion",
+    "प्याज़": "onion",
+    "कांदा": "onion",
+    "हरी मिर्च": "green chilli",
+    "मिर्च": "chilli",
+    "लाल मिर्च": "chilli powder",
+    "मिर्च पाउडर": "chilli powder",
+    "लाल मिर्च पाउडर": "chilli powder",
+    "नमक": "salt",
+    "पानी": "water",
+    "तेल": "oil",
+    "हल्दी": "turmeric",
+    "जीरा": "cumin",
+    "अदरक": "ginger",
+    "लहसुन": "garlic",
+    "धनिया": "coriander",
+    "शिमला मिर्च": "capsicum",
+    "मटर": "green peas",
+    "पनीर": "paneer",
+    "गोभी": "cauliflower",
+    "भिंडी": "okra",
+    "पालक": "spinach",
+    "दही": "curd",
+    # Marathi (Devanagari)
+    "बटाटा": "potato",
+    "बटाटे": "potato",
+    "टोमॅटो": "tomato",
+    "मिरची": "chilli",
+    "मिरची पावडर": "chilli powder",
+    "तिखट": "chilli powder",
+    "लाल तिखट": "chilli powder",
+    "मीठ": "salt",
+    "पाणी": "water",
+    "हळद": "turmeric",
+    "जिरे": "cumin",
+    "आले": "ginger",
+    "लसूण": "garlic",
+    "कोथिंबीर": "coriander",
+    "ढोबळी मिरची": "capsicum",
+    "वाटाणे": "green peas",
+    "वाटाणा": "green peas",
+    "भेंडी": "okra",
+    "फ्लॉवर": "cauliflower",
+}
+
+SUPPORTED_LANGUAGES: dict[str, tuple[str, str]] = {
+    "en": ("English", "en-IN"),
+    "hi": ("Hindi", "hi-IN"),
+    "mr": ("Marathi", "mr-IN"),
+    "gu": ("Gujarati", "gu-IN"),
+    "bn": ("Bengali", "bn-IN"),
+    "ta": ("Tamil", "ta-IN"),
+    "te": ("Telugu", "te-IN"),
+    "kn": ("Kannada", "kn-IN"),
+    "ml": ("Malayalam", "ml-IN"),
+    "pa": ("Punjabi", "pa-IN"),
+    "hinglish": ("Hinglish", "hi-IN"),
+}
+
+_SCRIPT_RANGES: list[tuple[str, re.Pattern[str]]] = [
+    ("gu", re.compile(r"[\u0A80-\u0AFF]")),
+    ("bn", re.compile(r"[\u0980-\u09FF]")),
+    ("pa", re.compile(r"[\u0A00-\u0A7F]")),
+    ("ta", re.compile(r"[\u0B80-\u0BFF]")),
+    ("te", re.compile(r"[\u0C00-\u0C7F]")),
+    ("kn", re.compile(r"[\u0C80-\u0CFF]")),
+    ("ml", re.compile(r"[\u0D00-\u0D7F]")),
+]
+_DEVANAGARI_RE = re.compile(r"[\u0900-\u097F]")
+
+_MARATHI_DEVANAGARI_WORDS = {
+    "माझ्याकडे", "आहे", "आहेत", "मला", "बनवा", "बनवू", "करा", "सांगा", "कसे", "किती",
+    "मध्ये", "आणि", "बटाटा", "बटाटे", "कांदा", "भाजी", "लसूण", "मीठ", "मिरची", "हळद",
+    "तुम्ही", "पाणी", "शिजवा", "शकता", "लागतील", "घाला", "वापरा", "बिना", "शिवाय", "किंवा",
+    "काय", "पुढे", "करू", "कोथिंबीर", "तिखट", "घेऊ",
+}
+
+_HINDI_DEVANAGARI_WORDS = {
+    "मेरे", "पास", "है", "हैं", "मुझे", "बनाएं", "बनाओ", "बनाने", "सकता", "सकते",
+    "बताओ", "बताइए", "कैसे", "कितना", "कितने", "और", "आलू", "प्याज", "प्याज़", "टमाटर",
+    "सब्ज़ी", "सब्जी", "आप", "थोड़ा", "डालें", "डालना", "चाहिए", "बिना", "नहीं", "आगे",
+    "क्या", "करें", "मिनट", "लगेंगे", "धनिया", "नमक", "लहसुन", "अदरक",
+}
+
+_ROMAN_HINGLISH_MARKERS = {
+    "mere", "paas", "pas", "hai", "hain", "aur", "aloo", "tamatar", "pyaz", "pyaaz",
+    "kya", "banao", "bana", "banane", "banaye", "batao", "bataiye", "kaise", "kitna",
+    "kitne", "bina", "nahi", "mujhe", "chahiye", "sabzi", "sabji", "karna", "karo",
+    "karen", "daal", "mirch", "namak", "tel", "paani", "pani", "lehsun", "lahsun",
+    "adrak", "aage", "thoda", "lagbhag", "banate", "mein", "liye", "wala", "aap",
+    "sakte", "hoon", "hu", "wala", "wali",
+}
+
+_ROMAN_MARATHI_MARKERS = {
+    "majhyakade", "majhya", "mazya", "aahe", "ahe", "aahet", "mala", "batata", "kanda",
+    "bhaji", "kase", "kiti", "banva", "banvu", "banvaychi", "sanga", "aani", "lasun",
+    "mith", "mirchi", "halad", "tumhi", "shijva", "shakta", "lagtil", "ghala",
+}
+
+_CLEAR_ENGLISH_MARKERS = {
+    "i", "have", "suggest", "something", "what", "can", "cook", "make", "how", "much",
+    "should", "add", "without", "next", "recipe", "explain", "minutes", "minute",
+    "only", "actually", "please", "dish", "dishes", "skip", "garlic", "onion", "oil",
+    "potato", "potatoes", "tomato", "tomatoes", "water", "salt", "pepper", "need",
+    "want", "give", "me", "the", "with", "in", "my", "also", "is", "are", "for",
+}
+
+
+def _normalize_lang_code(raw: Optional[str]) -> Optional[str]:
+    if not raw:
+        return None
+    cleaned = raw.strip().lower().replace("_", "-")
+    if not cleaned:
+        return None
+    if cleaned == "hinglish":
+        return "hinglish"
+    base = cleaned.split("-")[0]
+    if base in SUPPORTED_LANGUAGES:
+        return base
+    return None
+
+
+def _language_info(code: Optional[str]) -> tuple[str, str, str]:
+    norm = _normalize_lang_code(code) or "en"
+    name, locale = SUPPORTED_LANGUAGES[norm]
+    return norm, name, locale
+
+
+def _detect_language(
+    text: str,
+    stt_language_code: Optional[str] = None,
+    fallback_language: Optional[str] = None,
+) -> tuple[str, str, str]:
+    """
+    Automatically detects user language from text script/keywords, Gnani STT hint,
+    and prior conversation language. Returns (code, display_name, bcp47_tts_locale).
+    """
+    cleaned = (text or "").strip()
+    stt_code = _normalize_lang_code(stt_language_code)
+    fallback_code = _normalize_lang_code(fallback_language) or "en"
+
+    if not cleaned:
+        return _language_info(stt_code or fallback_code)
+
+    # 1. Non-Devanagari Indian scripts are unambiguous.
+    for code, pattern in _SCRIPT_RANGES:
+        if pattern.search(cleaned):
+            return _language_info(code)
+
+    # 2. Devanagari: disambiguate Marathi vs Hindi using vocabulary + ळ/ऱ + STT hint.
+    if _DEVANAGARI_RE.search(cleaned):
+        tokens = set(re.findall(r"[\u0900-\u097F]+", cleaned))
+        mr_score = len(tokens & _MARATHI_DEVANAGARI_WORDS)
+        hi_score = len(tokens & _HINDI_DEVANAGARI_WORDS)
+        if "ळ" in cleaned or "ऱ" in cleaned:
+            mr_score += 2
+        if mr_score > hi_score:
+            return _language_info("mr")
+        if hi_score > mr_score:
+            return _language_info("hi")
+        if stt_code in ("mr", "hi"):
+            return _language_info(stt_code)
+        if fallback_code in ("mr", "hi"):
+            return _language_info(fallback_code)
+        return _language_info("hi")
+
+    # 3. Latin script: distinguish Romanized Marathi, Hinglish, and English.
+    lower = cleaned.lower()
+    latin_words = re.findall(r"[a-z']+", lower)
+    word_set = set(latin_words)
+
+    mr_roman_score = len(word_set & _ROMAN_MARATHI_MARKERS)
+    hinglish_score = len(word_set & _ROMAN_HINGLISH_MARKERS)
+    english_score = len(word_set & _CLEAR_ENGLISH_MARKERS)
+
+    if mr_roman_score >= 2 or (mr_roman_score >= 1 and "aahe" in word_set or "majhyakade" in word_set):
+        return _language_info("mr")
+
+    strong_hinglish_phrase = any(
+        phrase in lower
+        for phrase in ("mere paas", "mere pas", "kya bana", "kya banau", "aage kya", "kitna tel", "kitna paani", "bina pya", "bina lehsun")
+    )
+    if hinglish_score >= 2 or strong_hinglish_phrase:
+        return _language_info("hinglish")
+
+    # If the user speaks clear English (even if prior conversation was Hindi/Marathi), switch to English.
+    if english_score >= 2 and hinglish_score == 0 and mr_roman_score == 0:
+        return _language_info("en")
+
+    # 4. Short/ambiguous utterance: respect STT hint, then current conversation language.
+    if stt_code and stt_code != "en":
+        return _language_info(stt_code)
+    if stt_code == "en" and english_score >= 1:
+        return _language_info("en")
+    return _language_info(fallback_code)
+
+
+def _language_instruction_block(lang_code: str, lang_name: str) -> str:
+    if lang_code == "hinglish":
+        return (
+            "LANGUAGE REQUIREMENT (CRITICAL):\n"
+            "- The user is speaking Hinglish (Hindi written in Roman script mixed with English).\n"
+            "- Respond in warm, natural conversational HINGLISH (Roman script only — e.g., "
+            "'Aap Aloo Tamatar ki sabzi bana sakte hain. Ise banane mein lagbhag 20 minute lagenge.').\n"
+            "- Use Hinglish for dish names, descriptions, ingredient quantities, cooking steps, "
+            "serving suggestions, missing notes, spoken replies, explanations, and follow-up answers.\n"
+            "- Keep JSON keys, `id`, and `difficulty` (`EASY`, `MEDIUM`, `HARD`) in English/ASCII."
+        )
+    if lang_code == "en":
+        return (
+            "LANGUAGE REQUIREMENT (CRITICAL):\n"
+            "- Respond entirely in clear, warm, natural English suitable for Indian home cooking.\n"
+            "- Keep JSON keys, `id`, and `difficulty` (`EASY`, `MEDIUM`, `HARD`) in English."
+        )
+    return (
+        "LANGUAGE REQUIREMENT (CRITICAL):\n"
+        f"- The user is speaking {lang_name}.\n"
+        f"- Respond ENTIRELY in natural, conversational {lang_name} using native {lang_name} script "
+        f"(recipe names, descriptions, ingredient names and quantities, cooking instructions, "
+        f"serving suggestions, missing notes, spoken replies, explanations, and follow-up answers).\n"
+        f"- Do NOT randomly switch to English.\n"
+        "- Keep JSON keys, `id` (ASCII snake_case), and `difficulty` (`EASY`, `MEDIUM`, `HARD`) in English/ASCII."
+    )
+
+_UNREALISTIC_NAME_PATTERNS = (
+    re.compile(r"^\s*(?:recipe|dish|meal|item|untitled|test|sample)\s*\d*\s*$", re.IGNORECASE),
+    re.compile(r"\b(?:fusion|surprise|mystery|experimental|random)\b", re.IGNORECASE),
+)
+
+_RECIPE_ITEM_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "id": {"type": "STRING"},
+        "name": {"type": "STRING"},
+        "description": {"type": "STRING"},
+        "ingredients": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "name": {"type": "STRING"},
+                    "quantity": {"type": "STRING"},
+                },
+                "required": ["name", "quantity"],
+            },
+        },
+        "optional_ingredients": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "name": {"type": "STRING"},
+                    "quantity": {"type": "STRING"},
+                },
+                "required": ["name", "quantity"],
+            },
+        },
+        "steps": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "prep_time_minutes": {"type": "INTEGER"},
+        "cooking_time_minutes": {"type": "INTEGER"},
+        "difficulty": {"type": "STRING", "enum": ["EASY", "MEDIUM", "HARD"]},
+        "servings": {"type": "INTEGER"},
+        "serving_suggestions": {"type": "STRING"},
+        "missing_note": {"type": "STRING"},
+        "matched_ingredients": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "missing_ingredients": {"type": "ARRAY", "items": {"type": "STRING"}},
+    },
+    "required": [
+        "id",
+        "name",
+        "description",
+        "ingredients",
+        "steps",
+        "cooking_time_minutes",
+        "difficulty",
+        "servings",
+        "matched_ingredients",
+        "missing_ingredients",
+    ],
+}
+
+
+def _normalize_ingredient_token(raw: str) -> str:
+    # Strip parenthetical notes like "(optional, only if available)" before comparing.
+    without_parens = re.sub(r"\([^)]*\)", " ", raw)
+    # Preserve letters/numbers across Latin AND Indic Unicode scripts.
+    cleaned = re.sub(r"[^\w\s\u0900-\u0DFF]", " ", without_parens.lower())
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    if not cleaned:
+        return ""
+    if cleaned in _INGREDIENT_ALIASES:
+        return _INGREDIENT_ALIASES[cleaned]
+
+    if cleaned.isascii():
+        if cleaned.endswith("oes") and len(cleaned) > 4:
+            singular = cleaned[:-2]
+        elif cleaned.endswith("ies") and len(cleaned) > 4:
+            singular = cleaned[:-3] + "y"
+        elif cleaned.endswith("s") and not cleaned.endswith("ss") and len(cleaned) > 3:
+            singular = cleaned[:-1]
+        else:
+            singular = cleaned
+        return _INGREDIENT_ALIASES.get(singular, singular)
+
+    return _INGREDIENT_ALIASES.get(cleaned, cleaned)
+
+
+def _is_water_ingredient(norm_name: str) -> bool:
+    return norm_name == "water" or norm_name.startswith("warm water") or norm_name.startswith("hot water")
+
+
+def _matches_any_normalized(target_norm: str, candidate_norms: set[str]) -> bool:
+    if not target_norm:
+        return False
+    if target_norm in candidate_norms:
+        return True
+    target_tokens = set(target_norm.split())
+    for cand in candidate_norms:
+        if not cand:
+            continue
+        cand_tokens = set(cand.split())
+        # Prevent "coriander" from falsely matching "coriander powder" and vice versa.
+        if ("powder" in target_tokens) != ("powder" in cand_tokens):
+            continue
+        if ("oil" in target_tokens) and ("oil" not in cand_tokens):
+            continue
+        if cand_tokens.issubset(target_tokens) or target_tokens.issubset(cand_tokens):
+            return True
+    return False
+
+
+def _is_already_marked_optional(ing: RecipeIngredientItem) -> bool:
+    combined = f"{ing.name} {ing.quantity}".lower()
+    return any(
+        token in combined
+        for token in ("optional", "if available", "वैकल्पिक", "उपलब्ध हो तो", "ऐच्छिक", "उपलब्ध असल्यास")
+    )
+
+
+def _contains_non_veg_term(text: str) -> bool:
+    lower = text.lower()
+    for term in _NON_VEG_TERMS:
+        pattern = re.compile(rf"\b{re.escape(term)}s?\b")
+        for match in pattern.finditer(lower):
+            prefix = lower[max(0, match.start() - 18):match.start()]
+            # Ignore explicit vegetarian disclaimers like "no meat", "without egg", "meat-free".
+            if re.search(r"\b(?:no|without|free|avoid|not)\s*$", prefix):
+                continue
+            return True
+    return False
+
+
+def _is_unrealistic_dish_name(name: str) -> bool:
+    cleaned = name.strip()
+    if len(cleaned) < 2 or len(cleaned) > 80:
+        return True
+    return any(pattern.search(cleaned) for pattern in _UNREALISTIC_NAME_PATTERNS)
+
+
+def _format_optional_quantity(quantity: str, lang_code: str = "en") -> str:
+    cleaned = quantity.strip()
+    lower = cleaned.lower()
+    if any(tok in lower for tok in ("optional", "if available", "वैकल्पिक", "ऐच्छिक")):
+        return cleaned
+    suffix = {
+        "hi": "(वैकल्पिक, उपलब्ध हो तो)",
+        "mr": "(ऐच्छिक, उपलब्ध असल्यास)",
+        "hinglish": "(optional, agar available ho)",
+    }.get(lang_code, "(optional, only if available)")
+    if not cleaned:
+        return suffix.strip("()")
+    return f"{cleaned} {suffix}"
+
+
+def _default_missing_note(missing_names: list[str], lang_code: str = "en") -> str:
+    joined_missing = ", ".join(missing_names[:4])
+    if lang_code == "hi":
+        return f"{joined_missing} उपलब्ध सूची में नहीं है, इसलिए इसे वैकल्पिक रखा गया है। आप इसके बिना भी यह सब्ज़ी बना सकते हैं।"
+    if lang_code == "mr":
+        return f"{joined_missing} उपलब्ध यादीत नाही, म्हणून ते ऐच्छिक ठेवले आहे. तुम्ही त्याशिवायही ही भाजी बनवू शकता."
+    if lang_code == "hinglish":
+        return f"{joined_missing} aapki list mein nahi hai, isliye ise optional rakha gaya hai. Aap iske bina bhi bana sakte hain."
+    if len(missing_names) == 1:
+        return (
+            f"{joined_missing} was not listed as available, so it is marked optional. "
+            "You can still cook this dish without it."
+        )
+    return (
+        f"{joined_missing} were not listed as available, so they are marked optional. "
+        "You can still cook this dish without them."
+    )
+
+
+def _default_serving_suggestion(lang_code: str = "en") -> str:
+    return {
+        "hi": "गरमा-गरम रोटी, चपाती, पराठे या सादे चावल के साथ परोसें।",
+        "mr": "गरमागरम पोळी, भाकरी, पराठा किंवा भातासोबत सर्व्ह करा.",
+        "hinglish": "Garma-garam roti, chapati, paratha ya chawal ke saath serve karein.",
+    }.get(lang_code, "Serve hot with roti, chapati, paratha, or steamed rice.")
+
+
+def _sanitize_and_validate_recipes(
+    recipes: list[RecommendedRecipeItem],
+    provided_ingredients: list[str],
+    max_time_minutes: int,
+    excluded_ingredients: Optional[list[str]] = None,
+    lang_code: str = "en",
+) -> list[RecommendedRecipeItem]:
+    """
+    Deterministically enforces:
+    - authentic vegetarian dishes with realistic names and clear steps
+    - strict max cooking time limit
+    - excluded ingredients respected
+    - NEVER claims unprovided pantry staples (oil, turmeric, cumin, ginger, garlic, etc.)
+      are available; moves/marks unprovided extras as optional and lists them in missing_ingredients.
+    """
+    provided_norms = {
+        norm
+        for item in provided_ingredients
+        if (norm := _normalize_ingredient_token(item))
+    }
+    excluded_norms = {
+        norm
+        for item in (excluded_ingredients or [])
+        if (norm := _normalize_ingredient_token(item))
+    }
+
+    deduped = _deduplicate_recipes(recipes)
+    validated: list[RecommendedRecipeItem] = []
+
+    for recipe in deduped:
+        if _is_unrealistic_dish_name(recipe.name):
+            continue
+
+        combined_text = " ".join([
+            recipe.name,
+            recipe.description,
+            " ".join(ing.name for ing in recipe.ingredients),
+            " ".join(recipe.steps),
+        ])
+        if _contains_non_veg_term(combined_text):
+            continue
+
+        if recipe.cooking_time_minutes > max_time_minutes:
+            continue
+
+        cleaned_steps = [step.strip() for step in recipe.steps if step.strip()]
+        if len(cleaned_steps) < 2:
+            continue
+
+        # Ensure prep + cook is coherent when prep time is provided.
+        prep_time = max(0, recipe.prep_time_minutes)
+        if prep_time + recipe.cooking_time_minutes > max_time_minutes:
+            prep_time = max(0, max_time_minutes - recipe.cooking_time_minutes)
+
+        # Reject if an excluded ingredient is listed as a mandatory ingredient.
+        violates_exclusion = any(
+            not _is_already_marked_optional(ing)
+            and _matches_any_normalized(_normalize_ingredient_token(ing.name), excluded_norms)
+            for ing in recipe.ingredients
+        )
+        if violates_exclusion:
+            continue
+
+        sanitized_ingredients: list[RecipeIngredientItem] = []
+        optional_items: list[RecipeIngredientItem] = []
+        optional_seen_norms: set[str] = set()
+        matched_names: list[str] = []
+        missing_names: list[str] = []
+        matched_seen: set[str] = set()
+        missing_seen: set[str] = set()
+
+        for ing in recipe.ingredients:
+            ing_name = re.sub(r"\s*\(optional[^)]*\)", "", ing.name, flags=re.IGNORECASE).strip()
+            ing_qty = ing.quantity.strip()
+            if not ing_name:
+                continue
+            ing_norm = _normalize_ingredient_token(ing_name)
+
+            # Skip excluded ingredients cleanly if Gemini marked them optional.
+            if excluded_norms and _matches_any_normalized(ing_norm, excluded_norms):
+                continue
+
+            if _is_water_ingredient(ing_norm):
+                sanitized_ingredients.append(RecipeIngredientItem(name=ing_name, quantity=ing_qty or "as required"))
+                continue
+
+            is_provided = _matches_any_normalized(ing_norm, provided_norms)
+            if is_provided and not _is_already_marked_optional(ing):
+                sanitized_ingredients.append(RecipeIngredientItem(name=ing_name, quantity=ing_qty))
+                if ing_norm not in matched_seen:
+                    matched_seen.add(ing_norm)
+                    matched_names.append(ing_name)
+            else:
+                opt_qty = _format_optional_quantity(ing_qty, lang_code)
+                opt_item = RecipeIngredientItem(name=ing_name, quantity=opt_qty)
+                sanitized_ingredients.append(opt_item)
+                if ing_norm not in optional_seen_norms:
+                    optional_seen_norms.add(ing_norm)
+                    optional_items.append(opt_item)
+                if not is_provided and ing_norm not in missing_seen:
+                    missing_seen.add(ing_norm)
+                    missing_names.append(ing_name)
+
+        # Preserve explicit optional_ingredients returned by Gemini (excluding forbidden/non-veg items).
+        for opt in recipe.optional_ingredients:
+            opt_name = re.sub(r"\s*\((?:optional|वैकल्पिक|ऐच्छिक)[^)]*\)", "", opt.name, flags=re.IGNORECASE).strip()
+            if not opt_name:
+                continue
+            opt_norm = _normalize_ingredient_token(opt_name)
+            if excluded_norms and _matches_any_normalized(opt_norm, excluded_norms):
+                continue
+            if _is_water_ingredient(opt_norm):
+                continue
+            if opt_norm not in optional_seen_norms:
+                optional_seen_norms.add(opt_norm)
+                optional_items.append(
+                    RecipeIngredientItem(name=opt_name, quantity=_format_optional_quantity(opt.quantity, lang_code))
+                )
+            if not _matches_any_normalized(opt_norm, provided_norms) and opt_norm not in missing_seen:
+                missing_seen.add(opt_norm)
+                missing_names.append(opt_name)
+
+        # Drop dishes that don't actually use any ingredient the user provided.
+        if provided_norms and not matched_names:
+            continue
+
+        if not sanitized_ingredients:
+            continue
+
+        missing_note = recipe.missing_note.strip()
+        if missing_names and not missing_note:
+            missing_note = _default_missing_note(missing_names, lang_code)
+
+        serving_suggestions = recipe.serving_suggestions.strip() or _default_serving_suggestion(lang_code)
+
+        validated.append(
+            recipe.model_copy(
+                update={
+                    "name": recipe.name.strip(),
+                    "description": recipe.description.strip(),
+                    "ingredients": sanitized_ingredients,
+                    "optional_ingredients": optional_items,
+                    "steps": cleaned_steps,
+                    "prep_time_minutes": prep_time,
+                    "serving_suggestions": serving_suggestions,
+                    "missing_note": missing_note,
+                    "matched_ingredients": matched_names,
+                    "missing_ingredients": missing_names,
+                }
+            )
+        )
+
+    return validated
+
+
+def _ingredient_accuracy_rules_block(max_time_minutes: int) -> str:
+    return (
+        "CRITICAL INGREDIENT & AUTHENTICITY RULES:\n"
+        "1. ONLY treat the user's explicitly listed ingredients (plus plain household water) as available.\n"
+        "2. NEVER assume oil, ghee, butter, turmeric, cumin, coriander powder, garam masala, ginger, garlic, "
+        "green chilli, curry leaves, mustard seeds, hing, or any spice/herb is available unless the user listed it.\n"
+        "3. Do NOT invent mandatory unprovided ingredients. If a dish is even better with an extra ingredient "
+        "(such as Oil), include its quantity with '(optional, only if available)' and also place it in "
+        "`optional_ingredients` and `missing_ingredients` — NEVER in `matched_ingredients`.\n"
+        "4. Put ONLY ingredients actually provided by the user in `matched_ingredients`.\n"
+        "5. Recommend ONLY authentic, recognizable, everyday Indian VEGETARIAN dishes "
+        "(e.g., Aloo Tamatar Masala, Aloo Pyaz Fry, Aloo Matar, Dal Tadka, Jeera Aloo, Poha, Upma, Paneer Bhurji). "
+        "NEVER invent strange or made-up dish names, and NEVER include meat, fish, poultry, or eggs.\n"
+        "6. Use realistic Indian home-cooking techniques (e.g., chopping, sautéing if oil is available, simmering with water, "
+        "mashing a few potato pieces to thicken gravy). Cooking steps must say 'if available' whenever referring to optional oil or spices.\n"
+        f"7. STRICT TIME LIMIT: Every recipe MUST have `cooking_time_minutes` <= {max_time_minutes} and "
+        f"`prep_time_minutes` + `cooking_time_minutes` <= {max_time_minutes}. Never suggest dishes exceeding the limit.\n"
+        "8. Include clear `prep_time_minutes`, `cooking_time_minutes`, `difficulty` (EASY, MEDIUM, or HARD), "
+        "short `description`, realistic quantities for every ingredient, clear numbered-order `steps` (plain strings without leading numbers), "
+        "`serving_suggestions`, `optional_ingredients`, and `missing_note` (explaining briefly if an important ingredient is missing, or empty string if none).\n"
+        "9. Avoid duplicate dishes. Return valid JSON matching the schema with no markdown or code fences."
+    )
+
+
 @app.post("/api/recipes/recommend")
 async def recommend_recipes_gemini(request: RecipeRecommendRequest) -> dict[str, Any]:
     """
-    Uses Google Gemini API to generate structured Indian vegetarian recipe recommendations.
+    Uses Google Gemini API to generate accurate, authentic Indian vegetarian recipe recommendations.
     """
     api_key = get_gemini_api_key()
     model = get_gemini_model()
@@ -226,70 +883,40 @@ async def recommend_recipes_gemini(request: RecipeRecommendRequest) -> dict[str,
     if not cleaned_ingredients:
         raise HTTPException(status_code=400, detail="At least one non-empty ingredient is required.")
 
+    lang_code, lang_name, tts_locale = _detect_language(
+        text=" ".join(cleaned_ingredients),
+        stt_language_code=request.stt_language_code,
+        fallback_language=request.language or "en",
+    )
+
     prompt = (
-        "You are VeggieVoice AI, an Indian vegetarian cooking assistant.\n"
+        "You are VeggieVoice AI, an honest, practical Indian vegetarian home-cooking assistant.\n"
         f"User's available ingredients: {', '.join(cleaned_ingredients)}\n"
-        f"Maximum cooking time: {request.max_cooking_time_minutes} minutes.\n\n"
-        "Rules:\n"
-        "1. Recommend 3 distinct, authentic Indian VEGETARIAN dishes only (no meat, fish, or eggs).\n"
-        "2. Prefer dishes that maximize use of the user's available ingredients.\n"
-        f"3. Every recipe's cooking_time_minutes MUST be <= {request.max_cooking_time_minutes}.\n"
-        "4. Do NOT claim the user has ingredients they did not list. "
-        "Put ingredients the user provided in matched_ingredients, and any additional required ingredients in missing_ingredients.\n"
-        "5. Return practical, clear step-by-step cooking instructions.\n"
-        "6. Avoid duplicate dishes.\n"
-        "7. difficulty must be one of EASY, MEDIUM, or HARD.\n"
-        "8. Return valid JSON matching the schema with no markdown or code fences."
+        f"Maximum total time: {request.max_cooking_time_minutes} minutes.\n\n"
+        "Recommend 3 distinct, authentic Indian vegetarian dishes that can realistically be cooked "
+        "with ONLY the user's available ingredients (plus water).\n\n"
+        "Example style when user has 'potato, tomato, onion, chilli powder, salt':\n"
+        "- Name: Aloo Tamatar Masala\n"
+        "- Description: A simple Indian potato and tomato curry.\n"
+        "- Mandatory ingredients: 2 potatoes, 1 tomato, 1 onion, 1/2 teaspoon chilli powder, salt to taste, water as required.\n"
+        "- Optional ingredient: Oil (1 tbsp (optional, only if available)).\n"
+        "- Steps mention 'Heat oil if available.' and 'Mash a few potato pieces to thicken the gravy.'\n\n"
+        f"{_language_instruction_block(lang_code, lang_name)}\n\n"
+        f"{_ingredient_accuracy_rules_block(request.max_cooking_time_minutes)}"
     )
 
     gemini_url = f"{GEMINI_API_BASE_URL}/{model}:generateContent"
     request_body = {
         "contents": [{"parts": [{"text": prompt}]}],
         "generationConfig": {
-            "temperature": 0.4,
+            "temperature": 0.2,
             "responseMimeType": "application/json",
             "responseSchema": {
                 "type": "OBJECT",
                 "properties": {
                     "recommendations": {
                         "type": "ARRAY",
-                        "items": {
-                            "type": "OBJECT",
-                            "properties": {
-                                "id": {"type": "STRING"},
-                                "name": {"type": "STRING"},
-                                "description": {"type": "STRING"},
-                                "ingredients": {
-                                    "type": "ARRAY",
-                                    "items": {
-                                        "type": "OBJECT",
-                                        "properties": {
-                                            "name": {"type": "STRING"},
-                                            "quantity": {"type": "STRING"},
-                                        },
-                                        "required": ["name", "quantity"],
-                                    },
-                                },
-                                "steps": {"type": "ARRAY", "items": {"type": "STRING"}},
-                                "cooking_time_minutes": {"type": "INTEGER"},
-                                "difficulty": {"type": "STRING", "enum": ["EASY", "MEDIUM", "HARD"]},
-                                "servings": {"type": "INTEGER"},
-                                "matched_ingredients": {"type": "ARRAY", "items": {"type": "STRING"}},
-                                "missing_ingredients": {"type": "ARRAY", "items": {"type": "STRING"}},
-                            },
-                            "required": [
-                                "id",
-                                "name",
-                                "description",
-                                "ingredients",
-                                "steps",
-                                "cooking_time_minutes",
-                                "difficulty",
-                                "servings",
-                                "matched_ingredients",
-                                "missing_ingredients",
-                            ],
-                        },
+                        "items": _RECIPE_ITEM_SCHEMA,
                     }
                 },
                 "required": ["recommendations"],
@@ -328,13 +955,24 @@ async def recommend_recipes_gemini(request: RecipeRecommendRequest) -> dict[str,
     except (ValueError, KeyError, IndexError, TypeError, ValidationError):
         raise HTTPException(status_code=502, detail="Received an invalid recipe response from Gemini.")
 
-    deduped = _deduplicate_recipes(validated.recommendations)
-    if not deduped:
-        raise HTTPException(status_code=502, detail="Gemini returned no valid recipe recommendations.")
+    sanitized = _sanitize_and_validate_recipes(
+        recipes=validated.recommendations,
+        provided_ingredients=cleaned_ingredients,
+        max_time_minutes=request.max_cooking_time_minutes,
+        lang_code=lang_code,
+    )
+    if not sanitized:
+        raise HTTPException(
+            status_code=502,
+            detail="Gemini did not return valid vegetarian recipes matching your ingredients and time limit.",
+        )
 
     return {
         "model": model,
-        "recommendations": [item.model_dump() for item in deduped],
+        "detected_language": lang_code,
+        "language_name": lang_name,
+        "tts_locale": tts_locale,
+        "recommendations": [item.model_dump() for item in sanitized],
     }
 
 
@@ -350,6 +988,8 @@ class AssistantUnderstandRequest(BaseModel):
     current_preferences: list[str] = Field(default_factory=list)
     current_excluded_ingredients: list[str] = Field(default_factory=list)
     conversation_history: list[ConversationMessageItem] = Field(default_factory=list)
+    current_language: Optional[str] = Field(default=None)
+    stt_language_code: Optional[str] = Field(default=None)
 
 
 class GeminiUnderstandPayload(BaseModel):
@@ -366,6 +1006,7 @@ class AssistantExplainRequest(BaseModel):
     recipe: RecommendedRecipeItem
     user_ingredients: list[str] = Field(default_factory=list)
     conversation_history: list[ConversationMessageItem] = Field(default_factory=list)
+    language: Optional[str] = Field(default=None)
 
 
 class GeminiExplainPayload(BaseModel):
@@ -378,6 +1019,8 @@ class AssistantChatRequest(BaseModel):
     user_ingredients: list[str] = Field(default_factory=list)
     current_step_index: int = Field(default=0, ge=0)
     conversation_history: list[ConversationMessageItem] = Field(default_factory=list)
+    language: Optional[str] = Field(default=None)
+    stt_language_code: Optional[str] = Field(default=None)
 
 
 class GeminiChatPayload(BaseModel):
@@ -385,43 +1028,7 @@ class GeminiChatPayload(BaseModel):
     next_step_index: Optional[int] = Field(default=None, ge=0)
 
 
-_RECIPE_ITEM_SCHEMA: dict[str, Any] = {
-    "type": "OBJECT",
-    "properties": {
-        "id": {"type": "STRING"},
-        "name": {"type": "STRING"},
-        "description": {"type": "STRING"},
-        "ingredients": {
-            "type": "ARRAY",
-            "items": {
-                "type": "OBJECT",
-                "properties": {
-                    "name": {"type": "STRING"},
-                    "quantity": {"type": "STRING"},
-                },
-                "required": ["name", "quantity"],
-            },
-        },
-        "steps": {"type": "ARRAY", "items": {"type": "STRING"}},
-        "cooking_time_minutes": {"type": "INTEGER"},
-        "difficulty": {"type": "STRING", "enum": ["EASY", "MEDIUM", "HARD"]},
-        "servings": {"type": "INTEGER"},
-        "matched_ingredients": {"type": "ARRAY", "items": {"type": "STRING"}},
-        "missing_ingredients": {"type": "ARRAY", "items": {"type": "STRING"}},
-    },
-    "required": [
-        "id",
-        "name",
-        "description",
-        "ingredients",
-        "steps",
-        "cooking_time_minutes",
-        "difficulty",
-        "servings",
-        "matched_ingredients",
-        "missing_ingredients",
-    ],
-}
+# (Schema moved above recommend_recipes_gemini for reuse across endpoints.)
 
 
 def _format_history(history: list[ConversationMessageItem], max_turns: int = 12) -> str:
@@ -495,8 +1102,14 @@ async def understand_user_request(request: AssistantUnderstandRequest) -> dict[s
     if not user_message:
         raise HTTPException(status_code=400, detail="Message cannot be empty.")
 
+    lang_code, lang_name, tts_locale = _detect_language(
+        text=user_message,
+        stt_language_code=request.stt_language_code,
+        fallback_language=request.current_language or "en",
+    )
+
     prompt = (
-        "You are VeggieVoice AI, a friendly, concise voice-first Indian vegetarian cooking assistant.\n"
+        "You are VeggieVoice AI, a friendly, honest, concise voice-first Indian vegetarian home-cooking assistant.\n"
         "The user speaks naturally. You must understand ingredients, additions, removals, dietary exclusions, "
         "preferences, and cooking time corrections using the current session context and history.\n\n"
         f"Current ingredients: {', '.join(request.current_ingredients) or 'None'}\n"
@@ -505,21 +1118,20 @@ async def understand_user_request(request: AssistantUnderstandRequest) -> dict[s
         f"Current max cooking time: {request.current_cooking_time_minutes} minutes\n\n"
         f"Recent conversation:\n{_format_history(request.conversation_history)}\n\n"
         f"Latest user message: \"{user_message}\"\n\n"
-        "Rules:\n"
-        "1. Merge newly mentioned available ingredients into `ingredients` (Title Case, singular/clean, no duplicates). "
+        "Conversation rules:\n"
+        "1. Merge newly mentioned available ingredients into `ingredients` (clean, singular, no duplicates). "
         "Keep previous ingredients unless the user removes or excludes them.\n"
-        "2. If the user says 'without onion', 'no garlic', etc., add that ingredient to `excluded_ingredients` "
-        "(removing it from `ingredients` if present) and add a short label like 'Without onion' to `preferences`.\n"
-        "3. If the user mentions a new cooking time (e.g., 'in 20 minutes', 'actually only 15 minutes'), "
+        "2. If the user says 'without onion', 'no garlic', 'बिना प्याज', 'कांद्याशिवाय', etc., add that ingredient to "
+        "`excluded_ingredients` (removing it from `ingredients` if present) and add a short label in the user's language to `preferences`.\n"
+        "3. If the user mentions a new cooking time (e.g., 'in 20 minutes', 'actually only 15 minutes', '20 मिनट में'), "
         "update `cooking_time_minutes` (clamped 5..180). Otherwise keep the current cooking time.\n"
         "4. If there is at least one ingredient in `ingredients`, set `should_recommend` to true and return "
-        "3 to 5 distinct, authentic Indian VEGETARIAN dishes (no meat, fish, or eggs) that respect all "
-        "`excluded_ingredients`, `preferences`, and `cooking_time_minutes`.\n"
-        "5. Do NOT claim the user has ingredients they did not provide. Put provided ones in `matched_ingredients` "
-        "and extras needed in `missing_ingredients`. Avoid duplicate dishes.\n"
-        "6. Write `reply` as warm, natural spoken English (1 to 3 short sentences, no markdown, no bullet symbols) "
-        "that briefly confirms what you understood and names the suggested dishes. Ideal for Text-To-Speech.\n"
-        "7. difficulty must be EASY, MEDIUM, or HARD. Return valid JSON matching the schema."
+        "3 to 5 distinct, authentic Indian vegetarian dishes respecting all exclusions, preferences, and `cooking_time_minutes`.\n"
+        f"5. Write `reply` as warm, natural spoken {lang_name} (1 to 3 short sentences, no markdown, no bullet symbols) "
+        "that briefly confirms what you understood, names the suggested dishes, and notes if an important ingredient is missing.\n\n"
+        f"{_language_instruction_block(lang_code, lang_name)}\n\n"
+        f"{_ingredient_accuracy_rules_block(180)}\n"
+        "NOTE: Apply the strict time limit using the final updated `cooking_time_minutes` value you return."
     )
 
     schema = {
@@ -544,22 +1156,34 @@ async def understand_user_request(request: AssistantUnderstandRequest) -> dict[s
         ],
     }
 
-    model, parsed_json = await _call_gemini_structured(prompt, schema, temperature=0.4, timeout_seconds=45.0)
+    model, parsed_json = await _call_gemini_structured(prompt, schema, temperature=0.2, timeout_seconds=45.0)
     try:
         validated = GeminiUnderstandPayload.model_validate(parsed_json)
     except ValidationError:
         raise HTTPException(status_code=502, detail="Received an invalid understanding response from Gemini.")
 
-    deduped = _deduplicate_recipes(validated.recommendations)
+    final_ingredients = [item.strip() for item in validated.ingredients if item.strip()]
+    final_excluded = [item.strip() for item in validated.excluded_ingredients if item.strip()]
+    final_preferences = [item.strip() for item in validated.preferences if item.strip()]
+    sanitized = _sanitize_and_validate_recipes(
+        recipes=validated.recommendations,
+        provided_ingredients=final_ingredients,
+        max_time_minutes=validated.cooking_time_minutes,
+        excluded_ingredients=final_excluded,
+        lang_code=lang_code,
+    )
     return {
         "model": model,
+        "detected_language": lang_code,
+        "language_name": lang_name,
+        "tts_locale": tts_locale,
         "reply": validated.reply.strip(),
-        "ingredients": [item.strip() for item in validated.ingredients if item.strip()],
-        "excluded_ingredients": [item.strip() for item in validated.excluded_ingredients if item.strip()],
-        "preferences": [item.strip() for item in validated.preferences if item.strip()],
+        "ingredients": final_ingredients,
+        "excluded_ingredients": final_excluded,
+        "preferences": final_preferences,
         "cooking_time_minutes": validated.cooking_time_minutes,
-        "should_recommend": validated.should_recommend and bool(deduped),
-        "recommendations": [item.model_dump() for item in deduped],
+        "should_recommend": validated.should_recommend and bool(sanitized),
+        "recommendations": [item.model_dump() for item in sanitized],
     }
 
 
@@ -568,9 +1192,21 @@ async def explain_recipe(request: AssistantExplainRequest) -> dict[str, Any]:
     """
     Generates a detailed, warm, voice-friendly spoken walkthrough of the selected recipe.
     """
+    lang_code, lang_name, tts_locale = _detect_language(
+        text=f"{request.recipe.name} {request.recipe.description}",
+        fallback_language=request.language or "en",
+    )
+    if request.language:
+        explicit_code = _normalize_lang_code(request.language)
+        if explicit_code:
+            lang_code, lang_name, tts_locale = _language_info(explicit_code)
+
     ingredients_text = "; ".join(
         f"{ing.name} ({ing.quantity})" for ing in request.recipe.ingredients
     )
+    optional_text = "; ".join(
+        f"{ing.name} ({ing.quantity})" for ing in request.recipe.optional_ingredients
+    ) or "None"
     steps_text = "\n".join(f"{idx + 1}. {step}" for idx, step in enumerate(request.recipe.steps))
 
     prompt = (
@@ -578,19 +1214,25 @@ async def explain_recipe(request: AssistantExplainRequest) -> dict[str, Any]:
         "Give a clear, detailed, easy-to-follow spoken explanation of this recipe so they can cook just by listening.\n\n"
         f"Dish: {request.recipe.name}\n"
         f"Description: {request.recipe.description}\n"
+        f"Preparation time: {request.recipe.prep_time_minutes} minutes\n"
         f"Cooking time: {request.recipe.cooking_time_minutes} minutes\n"
         f"Difficulty: {request.recipe.difficulty}\n"
         f"Servings: {request.recipe.servings}\n"
         f"Ingredients: {ingredients_text}\n"
+        f"Optional ingredients (only if available): {optional_text}\n"
+        f"Missing note: {request.recipe.missing_note or 'None'}\n"
+        f"Serving suggestions: {request.recipe.serving_suggestions or 'Serve hot.'}\n"
         f"Steps:\n{steps_text}\n"
         f"User's available ingredients: {', '.join(request.user_ingredients) or 'Not specified'}\n\n"
+        f"{_language_instruction_block(lang_code, lang_name)}\n\n"
         "Rules:\n"
-        "1. Start warmly (e.g., \"Let's make ...\"), mention cooking time and servings.\n"
-        "2. Clearly explain the ingredients and quantities needed.\n"
+        "1. Start warmly, mention prep/cooking time and servings.\n"
+        "2. Clearly explain the ingredients and quantities needed. Never assume unprovided oil, turmeric, cumin, ginger, or garlic are available; clearly call them optional if missing.\n"
         "3. Explain preparation and each cooking step in a smooth, conversational order with helpful heat/timing cues.\n"
-        "4. Write plain spoken English only — NO markdown, NO asterisks, NO bullet symbols, NO emojis — so Android TextToSpeech reads it naturally.\n"
-        "5. End by inviting the user to tap the mic and ask any follow-up questions while cooking.\n"
-        "6. Return valid JSON matching the schema."
+        "4. Include the serving suggestions briefly near the end.\n"
+        f"5. Write plain spoken {lang_name} only — NO markdown, NO asterisks, NO bullet symbols, NO emojis — so Android TextToSpeech reads it naturally.\n"
+        "6. End by inviting the user to tap the mic and ask any follow-up questions while cooking.\n"
+        "7. Return valid JSON matching the schema."
     )
 
     schema = {
@@ -599,7 +1241,7 @@ async def explain_recipe(request: AssistantExplainRequest) -> dict[str, Any]:
         "required": ["explanation"],
     }
 
-    model, parsed_json = await _call_gemini_structured(prompt, schema, temperature=0.4, timeout_seconds=40.0)
+    model, parsed_json = await _call_gemini_structured(prompt, schema, temperature=0.25, timeout_seconds=40.0)
     try:
         validated = GeminiExplainPayload.model_validate(parsed_json)
     except ValidationError:
@@ -607,6 +1249,9 @@ async def explain_recipe(request: AssistantExplainRequest) -> dict[str, Any]:
 
     return {
         "model": model,
+        "detected_language": lang_code,
+        "language_name": lang_name,
+        "tts_locale": tts_locale,
         "explanation": validated.explanation.strip(),
     }
 
@@ -620,6 +1265,12 @@ async def chat_about_recipe(request: AssistantChatRequest) -> dict[str, Any]:
     question = request.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question cannot be empty.")
+
+    lang_code, lang_name, tts_locale = _detect_language(
+        text=question,
+        stt_language_code=request.stt_language_code,
+        fallback_language=request.language or "en",
+    )
 
     ingredients_text = "; ".join(
         f"{ing.name} ({ing.quantity})" for ing in request.recipe.ingredients
@@ -637,11 +1288,12 @@ async def chat_about_recipe(request: AssistantChatRequest) -> dict[str, Any]:
         f"Current step index (0-based): {request.current_step_index}\n\n"
         f"Recent conversation:\n{_format_history(request.conversation_history)}\n\n"
         f"User question: \"{question}\"\n\n"
+        f"{_language_instruction_block(lang_code, lang_name)}\n\n"
         "Rules:\n"
         "1. Answer directly, accurately, and concisely (1 to 3 short sentences) using the recipe and conversation context.\n"
         "2. For substitution questions (e.g. without garlic/onion), give practical vegetarian swaps.\n"
-        "3. For 'what should I do next?', give the next logical step and set `next_step_index` to that 0-based step index (clamped to valid steps). Otherwise set `next_step_index` to null or keep current.\n"
-        "4. Write plain spoken English only — NO markdown, NO asterisks, NO bullet symbols — ideal for TextToSpeech.\n"
+        "3. For 'what should I do next?' (or equivalent in the user's language), give the next logical step and set `next_step_index` to that 0-based step index (clamped to valid steps). Otherwise set `next_step_index` to null or keep current.\n"
+        f"4. Write plain spoken {lang_name} only — NO markdown, NO asterisks, NO bullet symbols — ideal for TextToSpeech.\n"
         "5. Return valid JSON matching the schema."
     )
 
@@ -654,7 +1306,7 @@ async def chat_about_recipe(request: AssistantChatRequest) -> dict[str, Any]:
         "required": ["answer"],
     }
 
-    model, parsed_json = await _call_gemini_structured(prompt, schema, temperature=0.35, timeout_seconds=30.0)
+    model, parsed_json = await _call_gemini_structured(prompt, schema, temperature=0.3, timeout_seconds=30.0)
     try:
         validated = GeminiChatPayload.model_validate(parsed_json)
     except ValidationError:
@@ -669,6 +1321,9 @@ async def chat_about_recipe(request: AssistantChatRequest) -> dict[str, Any]:
 
     return {
         "model": model,
+        "detected_language": lang_code,
+        "language_name": lang_name,
+        "tts_locale": tts_locale,
         "answer": validated.answer.strip(),
         "next_step_index": next_idx,
     }

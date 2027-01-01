@@ -111,7 +111,8 @@ fun SpeechPlaybackControls(
     onPause: () -> Unit,
     onResume: () -> Unit,
     onStop: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    languageNotice: String? = null
 ) {
     val isThisTextActive = !activeSpeechText.isNullOrBlank() &&
         activeSpeechText.trim() == textToSpeak.replace(Regex("[*_#`]+"), "").replace(Regex("\\s+"), " ").trim()
@@ -134,6 +135,7 @@ fun SpeechPlaybackControls(
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
             )
         } else {
+            androidx.compose.foundation.layout.Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -214,6 +216,15 @@ fun SpeechPlaybackControls(
                         }
                     }
                 }
+            }
+            if (!languageNotice.isNullOrBlank()) {
+                Text(
+                    text = languageNotice,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
+            }
             }
         }
     }

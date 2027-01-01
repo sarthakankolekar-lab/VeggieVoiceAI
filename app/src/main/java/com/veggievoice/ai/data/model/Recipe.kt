@@ -26,5 +26,9 @@ data class Recipe(
     val servings: Int,
     val category: String,
     val visualType: DishVisualType,
-    val isPopular: Boolean = false
+    val isPopular: Boolean = false,
+    val prepTimeMinutes: Int = 0,
+    val servingSuggestions: String = "",
+    val optionalIngredients: List<RecipeIngredient> = emptyList(),
+    val missingNote: String = ""
 )

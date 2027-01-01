@@ -21,18 +21,27 @@ data class AssistantTurnResult(
     val cookingTimeMinutes: Int,
     val shouldRecommend: Boolean,
     val recommendations: List<RecipeMatch>,
-    val usedFallback: Boolean = false
+    val usedFallback: Boolean = false,
+    val detectedLanguage: String? = null,
+    val languageName: String? = null,
+    val ttsLocale: String? = null
 )
 
 data class AssistantExplainResult(
     val explanation: String,
-    val usedFallback: Boolean = false
+    val usedFallback: Boolean = false,
+    val detectedLanguage: String? = null,
+    val languageName: String? = null,
+    val ttsLocale: String? = null
 )
 
 data class AssistantChatResult(
     val answer: String,
     val nextStepIndex: Int? = null,
-    val usedFallback: Boolean = false
+    val usedFallback: Boolean = false,
+    val detectedLanguage: String? = null,
+    val languageName: String? = null,
+    val ttsLocale: String? = null
 )
 
 /**
@@ -45,13 +54,16 @@ interface CookingAssistantService {
         currentCookingTimeMinutes: Int,
         currentPreferences: List<String>,
         currentExcludedIngredients: List<String>,
-        conversationHistory: List<ConversationMessage>
+        conversationHistory: List<ConversationMessage>,
+        currentLanguage: String? = null,
+        sttLanguageCode: String? = null
     ): Result<AssistantTurnResult>
 
     suspend fun explainRecipe(
         recipe: Recipe,
         userIngredients: List<String>,
-        conversationHistory: List<ConversationMessage>
+        conversationHistory: List<ConversationMessage>,
+        language: String? = null
     ): Result<AssistantExplainResult>
 
     suspend fun answerRecipeQuestion(
@@ -59,7 +71,9 @@ interface CookingAssistantService {
         recipe: Recipe,
         userIngredients: List<String>,
         currentStepIndex: Int,
-        conversationHistory: List<ConversationMessage>
+        conversationHistory: List<ConversationMessage>,
+        language: String? = null,
+        sttLanguageCode: String? = null
     ): Result<AssistantChatResult>
 }
 
@@ -79,7 +93,9 @@ class RemoteCookingAssistantService(
         currentCookingTimeMinutes: Int,
         currentPreferences: List<String>,
         currentExcludedIngredients: List<String>,
-        conversationHistory: List<ConversationMessage>
+        conversationHistory: List<ConversationMessage>,
+        currentLanguage: String?,
+        sttLanguageCode: String?
     ): Result<AssistantTurnResult> = withContext(Dispatchers.IO) {
         val body = buildString {
             append('{')
@@ -89,6 +105,12 @@ class RemoteCookingAssistantService(
             append("\"current_preferences\":${RemoteRecipeRecommendationService.jsonStringArray(currentPreferences)},")
             append("\"current_excluded_ingredients\":${RemoteRecipeRecommendationService.jsonStringArray(currentExcludedIngredients)},")
             append("\"conversation_history\":${historyToJson(conversationHistory)}")
+            if (!currentLanguage.isNullOrBlank()) {
+                append(",\"current_language\":\"${RemoteRecipeRecommendationService.jsonEscape(currentLanguage)}\"")
+            }
+            if (!sttLanguageCode.isNullOrBlank()) {
+                append(",\"stt_language_code\":\"${RemoteRecipeRecommendationService.jsonEscape(sttLanguageCode)}\"")
+            }
             append('}')
         }
 
@@ -100,13 +122,17 @@ class RemoteCookingAssistantService(
     override suspend fun explainRecipe(
         recipe: Recipe,
         userIngredients: List<String>,
-        conversationHistory: List<ConversationMessage>
+        conversationHistory: List<ConversationMessage>,
+        language: String?
     ): Result<AssistantExplainResult> = withContext(Dispatchers.IO) {
         val body = buildString {
             append('{')
             append("\"recipe\":${recipeToJson(recipe, userIngredients)},")
             append("\"user_ingredients\":${RemoteRecipeRecommendationService.jsonStringArray(userIngredients)},")
             append("\"conversation_history\":${historyToJson(conversationHistory)}")
+            if (!language.isNullOrBlank()) {
+                append(",\"language\":\"${RemoteRecipeRecommendationService.jsonEscape(language)}\"")
+            }
             append('}')
         }
 
@@ -120,7 +146,9 @@ class RemoteCookingAssistantService(
         recipe: Recipe,
         userIngredients: List<String>,
         currentStepIndex: Int,
-        conversationHistory: List<ConversationMessage>
+        conversationHistory: List<ConversationMessage>,
+        language: String?,
+        sttLanguageCode: String?
     ): Result<AssistantChatResult> = withContext(Dispatchers.IO) {
         val body = buildString {
             append('{')
@@ -129,6 +157,12 @@ class RemoteCookingAssistantService(
             append("\"user_ingredients\":${RemoteRecipeRecommendationService.jsonStringArray(userIngredients)},")
             append("\"current_step_index\":$currentStepIndex,")
             append("\"conversation_history\":${historyToJson(conversationHistory)}")
+            if (!language.isNullOrBlank()) {
+                append(",\"language\":\"${RemoteRecipeRecommendationService.jsonEscape(language)}\"")
+            }
+            if (!sttLanguageCode.isNullOrBlank()) {
+                append(",\"stt_language_code\":\"${RemoteRecipeRecommendationService.jsonEscape(sttLanguageCode)}\"")
+            }
             append('}')
         }
 
@@ -210,6 +244,9 @@ class RemoteCookingAssistantService(
         val ingredientsJson = recipe.ingredients.joinToString(prefix = "[", postfix = "]", separator = ",") { ing ->
             "{\"name\":\"${RemoteRecipeRecommendationService.jsonEscape(ing.name)}\",\"quantity\":\"${RemoteRecipeRecommendationService.jsonEscape(ing.quantity)}\"}"
         }
+        val optionalIngredientsJson = recipe.optionalIngredients.joinToString(prefix = "[", postfix = "]", separator = ",") { ing ->
+            "{\"name\":\"${RemoteRecipeRecommendationService.jsonEscape(ing.name)}\",\"quantity\":\"${RemoteRecipeRecommendationService.jsonEscape(ing.quantity)}\"}"
+        }
 
         return buildString {
             append('{')
@@ -217,10 +254,14 @@ class RemoteCookingAssistantService(
             append("\"name\":\"${RemoteRecipeRecommendationService.jsonEscape(recipe.name)}\",")
             append("\"description\":\"${RemoteRecipeRecommendationService.jsonEscape(recipe.description)}\",")
             append("\"ingredients\":$ingredientsJson,")
+            append("\"optional_ingredients\":$optionalIngredientsJson,")
             append("\"steps\":${RemoteRecipeRecommendationService.jsonStringArray(recipe.steps)},")
+            append("\"prep_time_minutes\":${recipe.prepTimeMinutes.coerceIn(0, 120)},")
             append("\"cooking_time_minutes\":${recipe.cookingTimeMinutes.coerceIn(1, 180)},")
             append("\"difficulty\":\"${recipe.difficulty.name}\",")
             append("\"servings\":${recipe.servings.coerceIn(1, 20)},")
+            append("\"serving_suggestions\":\"${RemoteRecipeRecommendationService.jsonEscape(recipe.servingSuggestions)}\",")
+            append("\"missing_note\":\"${RemoteRecipeRecommendationService.jsonEscape(recipe.missingNote)}\",")
             append("\"matched_ingredients\":${RemoteRecipeRecommendationService.jsonStringArray(matched)},")
             append("\"missing_ingredients\":${RemoteRecipeRecommendationService.jsonStringArray(missing)}")
             append('}')
@@ -250,7 +291,10 @@ class RemoteCookingAssistantService(
                 cookingTimeMinutes = cookingTime,
                 shouldRecommend = shouldRecommend && recommendations.isNotEmpty(),
                 recommendations = recommendations,
-                usedFallback = false
+                usedFallback = false,
+                detectedLanguage = (root["detected_language"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
+                languageName = (root["language_name"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
+                ttsLocale = (root["tts_locale"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
             )
         }
 
@@ -260,7 +304,13 @@ class RemoteCookingAssistantService(
                 ?: throw IllegalArgumentException("Invalid explanation response JSON.")
             val explanation = (root["explanation"] as? String)?.trim().orEmpty()
             if (explanation.isEmpty()) throw IllegalArgumentException("Assistant returned an empty explanation.")
-            return AssistantExplainResult(explanation = explanation, usedFallback = false)
+            return AssistantExplainResult(
+                explanation = explanation,
+                usedFallback = false,
+                detectedLanguage = (root["detected_language"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
+                languageName = (root["language_name"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
+                ttsLocale = (root["tts_locale"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            )
         }
 
         @Suppress("UNCHECKED_CAST")
@@ -270,7 +320,14 @@ class RemoteCookingAssistantService(
             val answer = (root["answer"] as? String)?.trim().orEmpty()
             if (answer.isEmpty()) throw IllegalArgumentException("Assistant returned an empty answer.")
             val nextStep = (root["next_step_index"] as? Number)?.toInt()
-            return AssistantChatResult(answer = answer, nextStepIndex = nextStep, usedFallback = false)
+            return AssistantChatResult(
+                answer = answer,
+                nextStepIndex = nextStep,
+                usedFallback = false,
+                detectedLanguage = (root["detected_language"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
+                languageName = (root["language_name"] as? String)?.trim()?.takeIf { it.isNotEmpty() },
+                ttsLocale = (root["tts_locale"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
+            )
         }
     }
 }

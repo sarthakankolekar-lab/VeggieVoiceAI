@@ -52,8 +52,8 @@ def test_understand_success_tracks_context_and_returns_dishes(monkeypatch):
         "cooking_time_minutes": 15,
         "should_recommend": True,
         "recommendations": [
-            SAMPLE_RECIPE,
-            {**SAMPLE_RECIPE, "description": "Duplicate should be removed"},
+            {**SAMPLE_RECIPE, "cooking_time_minutes": 15},
+            {**SAMPLE_RECIPE, "cooking_time_minutes": 15, "description": "Duplicate should be removed"},
         ],
     }
 

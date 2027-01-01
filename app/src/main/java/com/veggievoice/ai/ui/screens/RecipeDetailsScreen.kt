@@ -8,6 +8,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -70,7 +72,7 @@ import com.veggievoice.ai.viewmodel.VeggieVoiceUiState
 import kotlinx.coroutines.launch
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun RecipeDetailsScreen(
     recipe: Recipe?,
@@ -237,13 +239,31 @@ fun RecipeDetailsScreen(
                                 )
                             }
 
-                            Row(
+                            FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
+                                if (recipe.prepTimeMinutes > 0) {
+                                    PrepTimeBadge(minutes = recipe.prepTimeMinutes)
+                                }
                                 CookingTimeBadge(minutes = recipe.cookingTimeMinutes)
                                 DifficultyBadge(difficulty = recipe.difficulty)
                                 ServingsBadge(servings = recipe.servings)
+                            }
+
+                            if (recipe.missingNote.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = recipe.missingNote,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
                             }
 
                             Button(
@@ -351,7 +371,8 @@ fun RecipeDetailsScreen(
                                     onPlay = onPlaySpeech,
                                     onPause = onPauseSpeech,
                                     onResume = onResumeSpeech,
-                                    onStop = onStopSpeech
+                                    onStop = onStopSpeech,
+                                    languageNotice = uiState.ttsLanguageNotice
                                 )
                             }
                         }
@@ -442,6 +463,36 @@ fun RecipeDetailsScreen(
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                 }
                             }
+
+                            if (recipe.optionalIngredients.isNotEmpty()) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                Text(
+                                    text = "Optional Ingredients (only if available)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                recipe.optionalIngredients.forEach { optional ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = optional.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = optional.quantity,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -495,6 +546,34 @@ fun RecipeDetailsScreen(
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f)
                             )
+                        }
+                    }
+                }
+
+                if (recipe.servingSuggestions.isNotBlank()) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(18.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Serving Suggestions",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = recipe.servingSuggestions,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
@@ -732,10 +811,26 @@ private fun ConversationBubble(
                     onPlay = onPlaySpeech,
                     onPause = onPauseSpeech,
                     onResume = onResumeSpeech,
-                    onStop = onStopSpeech
+                    onStop = onStopSpeech,
+                    languageNotice = uiState.ttsLanguageNotice
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun PrepTimeBadge(minutes: Int) {
+    Surface(
+        shape = CircleShape,
+        color = MaterialTheme.colorScheme.surfaceVariant
+    ) {
+        Text(
+            text = "Prep $minutes min",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+        )
     }
 }
 

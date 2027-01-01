@@ -480,7 +480,8 @@ private fun VoiceAssistantHeroCard(
                             onPlay = onPlaySpeech,
                             onPause = onPauseSpeech,
                             onResume = onResumeSpeech,
-                            onStop = onStopSpeech
+                            onStop = onStopSpeech,
+                            languageNotice = uiState.ttsLanguageNotice
                         )
                     }
                 }

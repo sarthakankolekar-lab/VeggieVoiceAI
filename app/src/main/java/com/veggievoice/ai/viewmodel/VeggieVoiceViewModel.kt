@@ -3,6 +3,7 @@ package com.veggievoice.ai.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.veggievoice.ai.audio.LanguageUtils
 import com.veggievoice.ai.audio.SpeechController
 import com.veggievoice.ai.audio.SpeechPlaybackState
 import com.veggievoice.ai.data.model.Recipe
@@ -70,7 +71,11 @@ data class VeggieVoiceUiState(
     val currentStepIndex: Int = 0,
     val recipeVoiceError: String? = null,
     val recipeVoiceStatus: String? = null,
-    // Android TextToSpeech playback state
+    // Android TextToSpeech playback & automatic language state
+    val currentLanguage: String = "en",
+    val currentLanguageName: String = "English",
+    val currentTtsLocale: String = "en-IN",
+    val ttsLanguageNotice: String? = null,
     val ttsState: SpeechPlaybackState = SpeechPlaybackState.IDLE,
     val activeSpeechText: String? = null
 ) {
@@ -136,6 +141,11 @@ class VeggieVoiceViewModel(
             viewModelScope.launch(dispatcher) {
                 tts.activeText.collect { text ->
                     _uiState.update { it.copy(activeSpeechText = text) }
+                }
+            }
+            viewModelScope.launch(dispatcher) {
+                tts.languageNotice.collect { notice ->
+                    _uiState.update { it.copy(ttsLanguageNotice = notice) }
                 }
             }
         }
@@ -274,16 +284,28 @@ class VeggieVoiceViewModel(
                             )
                         }
                     } else {
+                        val detectedInfo = LanguageUtils.detectLanguage(
+                            text = transcript,
+                            sttLanguageCode = sttResult.detectedLanguageCode,
+                            fallbackLanguage = _uiState.value.currentLanguage
+                        )
                         _uiState.update { state ->
                             state.copy(
                                 isTranscribing = false,
                                 lastTranscript = transcript,
-                                voiceStatusMessage = "Understood speech$langSuffix — thinking...",
+                                currentLanguage = detectedInfo.code,
+                                currentLanguageName = detectedInfo.displayName,
+                                currentTtsLocale = detectedInfo.ttsLocaleTag,
+                                voiceStatusMessage = "Understood speech (${detectedInfo.displayName}) — thinking...",
                                 voiceError = null,
                                 inputError = null
                             )
                         }
-                        processAssistantTurn(transcript, onRecommendationsReady)
+                        processAssistantTurn(
+                            transcript = transcript,
+                            sttLanguageCode = sttResult.detectedLanguageCode,
+                            onRecommendationsReady = onRecommendationsReady
+                        )
                     }
                 },
                 onFailure = { error ->
@@ -316,21 +338,30 @@ class VeggieVoiceViewModel(
             )
         }
         viewModelScope.launch(dispatcher) {
-            processAssistantTurn(cleaned, onRecommendationsReady)
+            processAssistantTurn(cleaned, sttLanguageCode = null, onRecommendationsReady = onRecommendationsReady)
         }
     }
 
     private suspend fun processAssistantTurn(
         transcript: String,
+        sttLanguageCode: String? = null,
         onRecommendationsReady: (() -> Unit)?
     ) {
         val snapshot = _uiState.value
+        val preDetected = LanguageUtils.detectLanguage(
+            text = transcript,
+            sttLanguageCode = sttLanguageCode,
+            fallbackLanguage = snapshot.currentLanguage
+        )
         val updatedHistoryWithUser = snapshot.conversationHistory + ConversationMessage("user", transcript)
 
         _uiState.update {
             it.copy(
                 isUnderstandingRequest = true,
-                voiceStatusMessage = "Understanding your request...",
+                currentLanguage = preDetected.code,
+                currentLanguageName = preDetected.displayName,
+                currentTtsLocale = preDetected.ttsLocaleTag,
+                voiceStatusMessage = "Understanding your request (${preDetected.displayName})...",
                 voiceError = null,
                 conversationHistory = updatedHistoryWithUser
             )
@@ -343,7 +374,9 @@ class VeggieVoiceViewModel(
             currentCookingTimeMinutes = snapshot.selectedCookingTime,
             currentPreferences = snapshot.preferences,
             currentExcludedIngredients = snapshot.excludedIngredients,
-            conversationHistory = snapshot.conversationHistory
+            conversationHistory = snapshot.conversationHistory,
+            currentLanguage = snapshot.currentLanguage,
+            sttLanguageCode = sttLanguageCode
         )
 
         val turn = remoteTurnResult?.getOrNull()
@@ -353,6 +386,8 @@ class VeggieVoiceViewModel(
                     remoteRecipesById[match.recipe.id] = match.recipe
                 }
             }
+            val finalLangInfo = LanguageUtils.infoFor(turn.detectedLanguage ?: preDetected.code)
+            val finalTtsLocale = turn.ttsLocale ?: finalLangInfo.ttsLocaleTag
             val newHistory = (updatedHistoryWithUser + ConversationMessage("assistant", turn.reply)).takeLast(20)
             _uiState.update { state ->
                 state.copy(
@@ -366,6 +401,9 @@ class VeggieVoiceViewModel(
                     lastSearchedTime = if (turn.recommendations.isNotEmpty()) turn.cookingTimeMinutes else state.lastSearchedTime,
                     searchResults = if (turn.recommendations.isNotEmpty()) turn.recommendations else state.searchResults,
                     assistantReply = turn.reply,
+                    currentLanguage = finalLangInfo.code,
+                    currentLanguageName = turn.languageName ?: finalLangInfo.displayName,
+                    currentTtsLocale = finalTtsLocale,
                     voiceStatusMessage = null,
                     isUsingLocalFallback = false,
                     fallbackMessage = null,
@@ -373,7 +411,7 @@ class VeggieVoiceViewModel(
                     inputError = null
                 )
             }
-            speechController?.speak(turn.reply)
+            speechController?.speak(turn.reply, finalTtsLocale)
             if (turn.shouldRecommend && turn.recommendations.isNotEmpty()) {
                 onRecommendationsReady?.invoke()
             }
@@ -390,7 +428,12 @@ class VeggieVoiceViewModel(
         )
 
         if (parsed.ingredients.isEmpty()) {
-            val reply = "I heard you, but I didn't catch any ingredients yet. Try saying something like, I have potatoes, tomatoes and onions."
+            val reply = when (preDetected.code) {
+                "hi" -> "मुझे आपकी बात सुनाई दी, लेकिन सामग्री स्पष्ट नहीं हुई। कृपया बोलें, जैसे: मेरे पास आलू, टमाटर और प्याज हैं।"
+                "mr" -> "तुमचे बोलणे ऐकू आले, पण साहित्य समजले नाही. कृपया म्हणा: माझ्याकडे बटाटा आणि कांदा आहे."
+                "hinglish" -> "Mujhe aapki baat sunai di, par ingredients clear nahi hue. Aise bolein: Mere paas aloo, tamatar aur pyaz hai."
+                else -> "I heard you, but I didn't catch any ingredients yet. Try saying something like, I have potatoes, tomatoes and onions."
+            }
             val newHistory = (updatedHistoryWithUser + ConversationMessage("assistant", reply)).takeLast(20)
             _uiState.update { state ->
                 state.copy(
@@ -403,7 +446,7 @@ class VeggieVoiceViewModel(
                     conversationHistory = newHistory
                 )
             }
-            speechController?.speak(reply)
+            speechController?.speak(reply, preDetected.ttsLocaleTag)
             return
         }
 
@@ -457,7 +500,7 @@ class VeggieVoiceViewModel(
                 inputError = null
             )
         }
-        speechController?.speak(reply)
+        speechController?.speak(reply, preDetected.ttsLocaleTag)
         if (fetchedMatches.isNotEmpty()) {
             onRecommendationsReady?.invoke()
         }
@@ -499,6 +542,7 @@ class VeggieVoiceViewModel(
 
     fun startNewConversation() {
         speechController?.stop()
+        speechController?.setLanguage("en-IN")
         _uiState.update { state ->
             state.copy(
                 ingredients = emptyList(),
@@ -509,6 +553,10 @@ class VeggieVoiceViewModel(
                 lastTranscript = null,
                 assistantReply = null,
                 conversationHistory = emptyList(),
+                currentLanguage = "en",
+                currentLanguageName = "English",
+                currentTtsLocale = "en-IN",
+                ttsLanguageNotice = null,
                 voiceStatusMessage = null,
                 voiceError = null,
                 inputError = null,
@@ -728,9 +776,11 @@ class VeggieVoiceViewModel(
 
     fun explainSelectedRecipe() {
         val recipe = _uiState.value.selectedRecipe ?: return
+        val activeLang = _uiState.value.currentLanguage
+        val activeLocale = _uiState.value.currentTtsLocale
         val cached = _uiState.value.currentRecipeExplanation
         if (!cached.isNullOrBlank()) {
-            speechController?.speak(cached)
+            speechController?.speak(cached, activeLocale)
             return
         }
 
@@ -738,7 +788,7 @@ class VeggieVoiceViewModel(
             it.copy(
                 isExplainingRecipe = true,
                 recipeVoiceError = null,
-                recipeVoiceStatus = "Preparing spoken explanation..."
+                recipeVoiceStatus = "Preparing spoken explanation (${_uiState.value.currentLanguageName})..."
             )
         }
 
@@ -746,23 +796,30 @@ class VeggieVoiceViewModel(
             val result = cookingAssistantService?.explainRecipe(
                 recipe = recipe,
                 userIngredients = _uiState.value.ingredients,
-                conversationHistory = _uiState.value.recipeConversation
+                conversationHistory = _uiState.value.recipeConversation,
+                language = activeLang
             )
 
-            val explanation = result?.getOrNull()?.explanation
+            val explainPayload = result?.getOrNull()
+            val explanation = explainPayload?.explanation
                 ?: LocalCookingAssistantFallback.buildSpokenExplanation(recipe)
+            val resolvedInfo = LanguageUtils.infoFor(explainPayload?.detectedLanguage ?: activeLang)
+            val resolvedLocale = explainPayload?.ttsLocale ?: resolvedInfo.ttsLocaleTag
 
             _uiState.update { state ->
                 val updatedChat = (state.recipeConversation + ConversationMessage("assistant", explanation)).takeLast(20)
                 state.copy(
                     isExplainingRecipe = false,
                     currentRecipeExplanation = explanation,
+                    currentLanguage = resolvedInfo.code,
+                    currentLanguageName = explainPayload?.languageName ?: resolvedInfo.displayName,
+                    currentTtsLocale = resolvedLocale,
                     recipeConversation = updatedChat,
-                    recipeVoiceStatus = if (result?.isSuccess == true) null else "Offline explanation ready",
+                    recipeVoiceStatus = if (explainPayload != null) null else "Offline explanation ready",
                     recipeVoiceError = null
                 )
             }
-            speechController?.speak(explanation)
+            speechController?.speak(explanation, resolvedLocale)
         }
     }
 
@@ -845,14 +902,22 @@ class VeggieVoiceViewModel(
                         }
                         return@fold
                     }
+                    val detectedInfo = LanguageUtils.detectLanguage(
+                        text = question,
+                        sttLanguageCode = sttResult.detectedLanguageCode,
+                        fallbackLanguage = _uiState.value.currentLanguage
+                    )
                     _uiState.update {
                         it.copy(
                             isTranscribingQuestion = false,
                             lastRecipeQuestion = question,
-                            recipeVoiceStatus = "Thinking about your question..."
+                            currentLanguage = detectedInfo.code,
+                            currentLanguageName = detectedInfo.displayName,
+                            currentTtsLocale = detectedInfo.ttsLocaleTag,
+                            recipeVoiceStatus = "Thinking about your question (${detectedInfo.displayName})..."
                         )
                     }
-                    processRecipeQuestion(question)
+                    processRecipeQuestion(question, sttResult.detectedLanguageCode)
                 },
                 onFailure = { error ->
                     _uiState.update {
@@ -873,27 +938,45 @@ class VeggieVoiceViewModel(
             _uiState.update { it.copy(recipeVoiceError = "Please speak or type a question about this recipe.") }
             return
         }
+        val detectedInfo = LanguageUtils.detectLanguage(
+            text = cleaned,
+            fallbackLanguage = _uiState.value.currentLanguage
+        )
         _uiState.update {
             it.copy(
                 lastRecipeQuestion = cleaned,
+                currentLanguage = detectedInfo.code,
+                currentLanguageName = detectedInfo.displayName,
+                currentTtsLocale = detectedInfo.ttsLocaleTag,
                 recipeVoiceError = null
             )
         }
         viewModelScope.launch(dispatcher) {
-            processRecipeQuestion(cleaned)
+            processRecipeQuestion(cleaned, sttLanguageCode = null)
         }
     }
 
-    private suspend fun processRecipeQuestion(question: String) {
+    private suspend fun processRecipeQuestion(
+        question: String,
+        sttLanguageCode: String? = null
+    ) {
         val stateBefore = _uiState.value
         val recipe = stateBefore.selectedRecipe ?: return
+        val preDetected = LanguageUtils.detectLanguage(
+            text = question,
+            sttLanguageCode = sttLanguageCode,
+            fallbackLanguage = stateBefore.currentLanguage
+        )
         val historyWithQuestion = stateBefore.recipeConversation + ConversationMessage("user", question)
 
         _uiState.update {
             it.copy(
                 isAnsweringFollowUp = true,
                 recipeConversation = historyWithQuestion,
-                recipeVoiceStatus = "Answering...",
+                currentLanguage = preDetected.code,
+                currentLanguageName = preDetected.displayName,
+                currentTtsLocale = preDetected.ttsLocaleTag,
+                recipeVoiceStatus = "Answering (${preDetected.displayName})...",
                 recipeVoiceError = null
             )
         }
@@ -903,7 +986,9 @@ class VeggieVoiceViewModel(
             recipe = recipe,
             userIngredients = stateBefore.ingredients,
             currentStepIndex = stateBefore.currentStepIndex,
-            conversationHistory = stateBefore.recipeConversation
+            conversationHistory = stateBefore.recipeConversation,
+            language = stateBefore.currentLanguage,
+            sttLanguageCode = sttLanguageCode
         )
 
         val chatResult = remoteResult?.getOrNull()
@@ -913,22 +998,32 @@ class VeggieVoiceViewModel(
                 currentStepIndex = stateBefore.currentStepIndex
             )
 
+        val resolvedInfo = LanguageUtils.infoFor(chatResult.detectedLanguage ?: preDetected.code)
+        val resolvedLocale = chatResult.ttsLocale ?: resolvedInfo.ttsLocaleTag
+
         _uiState.update { state ->
             val updatedHistory = (historyWithQuestion + ConversationMessage("assistant", chatResult.answer)).takeLast(20)
             state.copy(
                 isAnsweringFollowUp = false,
                 recipeConversation = updatedHistory,
                 currentStepIndex = chatResult.nextStepIndex ?: state.currentStepIndex,
+                currentLanguage = resolvedInfo.code,
+                currentLanguageName = chatResult.languageName ?: resolvedInfo.displayName,
+                currentTtsLocale = resolvedLocale,
                 recipeVoiceStatus = if (chatResult.usedFallback) "Answered offline" else null,
                 recipeVoiceError = null
             )
         }
-        speechController?.speak(chatResult.answer)
+        speechController?.speak(chatResult.answer, resolvedLocale)
     }
 
     // Android TextToSpeech playback controls
     fun playSpeech(text: String) {
-        speechController?.speak(text)
+        val localeTag = LanguageUtils.detectLanguage(
+            text = text,
+            fallbackLanguage = _uiState.value.currentLanguage
+        ).ttsLocaleTag
+        speechController?.speak(text, localeTag)
     }
 
     fun pauseSpeech() {

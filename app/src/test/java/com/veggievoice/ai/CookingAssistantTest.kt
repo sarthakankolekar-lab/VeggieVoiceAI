@@ -1,6 +1,7 @@
 package com.veggievoice.ai
 
 import com.veggievoice.ai.audio.AndroidTtsController
+import com.veggievoice.ai.audio.LanguageUtils
 import com.veggievoice.ai.audio.SpeechController
 import com.veggievoice.ai.audio.SpeechPlaybackState
 import com.veggievoice.ai.data.model.Difficulty
@@ -43,14 +44,27 @@ class CookingAssistantTest {
         private val _activeText = MutableStateFlow<String?>(null)
         override val activeText: StateFlow<String?> = _activeText.asStateFlow()
 
+        private val _currentLocaleTag = MutableStateFlow("en-IN")
+        override val currentLocaleTag: StateFlow<String> = _currentLocaleTag.asStateFlow()
+
+        private val _languageNotice = MutableStateFlow<String?>(null)
+        override val languageNotice: StateFlow<String?> = _languageNotice.asStateFlow()
+
         val spokenHistory = mutableListOf<String>()
+        val spokenLocales = mutableListOf<String?>()
         var pauseCalls = 0
         var resumeCalls = 0
         var stopCalls = 0
         var shutdownCalls = 0
 
-        override fun speak(text: String) {
+        override fun setLanguage(languageTag: String) {
+            _currentLocaleTag.value = languageTag
+        }
+
+        override fun speak(text: String, languageTag: String?) {
             spokenHistory.add(text)
+            spokenLocales.add(languageTag)
+            if (!languageTag.isNullOrBlank()) _currentLocaleTag.value = languageTag
             _activeText.value = text
             _playbackState.value = SpeechPlaybackState.SPEAKING
         }
@@ -229,7 +243,9 @@ class CookingAssistantTest {
                 currentCookingTimeMinutes: Int,
                 currentPreferences: List<String>,
                 currentExcludedIngredients: List<String>,
-                conversationHistory: List<ConversationMessage>
+                conversationHistory: List<ConversationMessage>,
+                currentLanguage: String?,
+                sttLanguageCode: String?
             ): Result<AssistantTurnResult> {
                 capturedHistories.add(conversationHistory)
                 return Result.success(
@@ -248,7 +264,8 @@ class CookingAssistantTest {
             override suspend fun explainRecipe(
                 recipe: Recipe,
                 userIngredients: List<String>,
-                conversationHistory: List<ConversationMessage>
+                conversationHistory: List<ConversationMessage>,
+                language: String?
             ): Result<AssistantExplainResult> {
                 return Result.success(
                     AssistantExplainResult("Let's make ${recipe.name}. First heat two tablespoons of oil.")
@@ -260,7 +277,9 @@ class CookingAssistantTest {
                 recipe: Recipe,
                 userIngredients: List<String>,
                 currentStepIndex: Int,
-                conversationHistory: List<ConversationMessage>
+                conversationHistory: List<ConversationMessage>,
+                language: String?,
+                sttLanguageCode: String?
             ): Result<AssistantChatResult> {
                 return Result.success(
                     AssistantChatResult(
@@ -330,13 +349,16 @@ class CookingAssistantTest {
                 currentCookingTimeMinutes: Int,
                 currentPreferences: List<String>,
                 currentExcludedIngredients: List<String>,
-                conversationHistory: List<ConversationMessage>
+                conversationHistory: List<ConversationMessage>,
+                currentLanguage: String?,
+                sttLanguageCode: String?
             ): Result<AssistantTurnResult> = Result.failure(IOException("Offline"))
 
             override suspend fun explainRecipe(
                 recipe: Recipe,
                 userIngredients: List<String>,
-                conversationHistory: List<ConversationMessage>
+                conversationHistory: List<ConversationMessage>,
+                language: String?
             ): Result<AssistantExplainResult> = Result.failure(IOException("Offline"))
 
             override suspend fun answerRecipeQuestion(
@@ -344,7 +366,9 @@ class CookingAssistantTest {
                 recipe: Recipe,
                 userIngredients: List<String>,
                 currentStepIndex: Int,
-                conversationHistory: List<ConversationMessage>
+                conversationHistory: List<ConversationMessage>,
+                language: String?,
+                sttLanguageCode: String?
             ): Result<AssistantChatResult> = Result.failure(IOException("Offline"))
         }
 
@@ -372,5 +396,178 @@ class CookingAssistantTest {
 
         vm.askRecipeQuestion("How much oil should I add?")
         assertTrue(vm.uiState.value.recipeConversation.any { it.role == "assistant" && it.text.contains("oil", ignoreCase = true) })
+    }
+
+    @Test
+    fun `recommendation parser reads prep time, optional ingredients, missing note, and serving suggestions`() {
+        val json = """
+            {
+              "recommendations": [
+                {
+                  "id": "aloo_tamatar_masala",
+                  "name": "Aloo Tamatar Masala",
+                  "description": "A simple Indian potato and tomato curry.",
+                  "ingredients": [
+                    {"name": "Potato", "quantity": "2 medium"},
+                    {"name": "Tomato", "quantity": "1 medium"},
+                    {"name": "Onion", "quantity": "1 medium"},
+                    {"name": "Chilli Powder", "quantity": "1/2 tsp"},
+                    {"name": "Salt", "quantity": "to taste"},
+                    {"name": "Water", "quantity": "as required"},
+                    {"name": "Oil", "quantity": "1 tbsp (optional, only if available)"}
+                  ],
+                  "optional_ingredients": [
+                    {"name": "Oil", "quantity": "1 tbsp (optional, only if available)"}
+                  ],
+                  "steps": [
+                    "Wash, peel and chop the potatoes.",
+                    "Cook onion until soft and add tomato, chilli powder and salt."
+                  ],
+                  "prep_time_minutes": 5,
+                  "cooking_time_minutes": 20,
+                  "difficulty": "EASY",
+                  "servings": 2,
+                  "serving_suggestions": "Serve hot with roti or steamed rice.",
+                  "missing_note": "Oil was not listed as available, so it is marked optional.",
+                  "matched_ingredients": ["Potato", "Tomato", "Onion", "Chilli Powder", "Salt"],
+                  "missing_ingredients": ["Oil"]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = com.veggievoice.ai.data.repository.RemoteRecipeRecommendationService.parseRecommendationsJson(json)
+        assertEquals(1, parsed.size)
+        val recipe = parsed.first().recipe
+        assertEquals(5, recipe.prepTimeMinutes)
+        assertEquals(20, recipe.cookingTimeMinutes)
+        assertEquals("Serve hot with roti or steamed rice.", recipe.servingSuggestions)
+        assertEquals("Oil was not listed as available, so it is marked optional.", recipe.missingNote)
+        assertEquals(1, recipe.optionalIngredients.size)
+        assertEquals("Oil", recipe.optionalIngredients.first().name)
+        assertEquals(listOf("Oil"), parsed.first().missingIngredients)
+    }
+
+    @Test
+    fun `language utils detect supported languages, hinglish, and devanagari danda chunking`() {
+        assertEquals("en", LanguageUtils.detectLanguage("I have potato and tomato.").code)
+        assertEquals("hi", LanguageUtils.detectLanguage("मेरे पास आलू, टमाटर और प्याज हैं।").code)
+        assertEquals("mr", LanguageUtils.detectLanguage("माझ्याकडे बटाटा आणि कांदा आहे.").code)
+        assertEquals("hinglish", LanguageUtils.detectLanguage("Mere paas aloo aur tamatar hai.").code)
+        assertEquals("gu", LanguageUtils.detectLanguage("મારી પાસે બટાકા છે.").code)
+        assertEquals("bn", LanguageUtils.detectLanguage("আমার কাছে আলু আছে।").code)
+        assertEquals("ta", LanguageUtils.detectLanguage("என்னிடம் உருளைக்கிழங்கு உள்ளது.").code)
+        assertEquals("te", LanguageUtils.detectLanguage("నా దగ్గర బంగాళాదుంప ఉంది.").code)
+        assertEquals("kn", LanguageUtils.detectLanguage("ನನ್ನ ಬಳಿ ಆಲೂಗಡ್ಡೆ ಇದೆ.").code)
+        assertEquals("ml", LanguageUtils.detectLanguage("എന്റെ കയ്യിൽ ഉരുളക്കിഴങ്ങുണ്ട്.").code)
+        assertEquals("pa", LanguageUtils.detectLanguage("ਮੇਰੇ ਕੋਲ ਆਲੂ ਹਨ।").code)
+
+        // Switching from Hindi back to English works cleanly
+        assertEquals("en", LanguageUtils.detectLanguage("How much oil should I add?", fallbackLanguage = "hi").code)
+
+        // TTS fallback ordering for Marathi -> Hindi -> English
+        assertEquals(listOf("mr-IN", "mr", "hi-IN", "hi", "en-IN", "en"), LanguageUtils.ttsFallbackLocaleTags("mr"))
+
+        // Devanagari danda splits sentences cleanly for Hindi/Marathi TTS pause/resume
+        val hiChunks = AndroidTtsController.splitIntoSentences("आलू काट लें। टमाटर भूनें। फिर परोसें।")
+        assertEquals(3, hiChunks.size)
+    }
+
+    @Test
+    fun `viewmodel passes detected hindi and marathi locales to TTS and switches back to english`() {
+        val fakeTts = FakeSpeechController()
+        val fakeAssistant = object : CookingAssistantService {
+            override suspend fun understandRequest(
+                message: String,
+                currentIngredients: List<String>,
+                currentCookingTimeMinutes: Int,
+                currentPreferences: List<String>,
+                currentExcludedIngredients: List<String>,
+                conversationHistory: List<ConversationMessage>,
+                currentLanguage: String?,
+                sttLanguageCode: String?
+            ): Result<AssistantTurnResult> {
+                val reply = if ("बटाटा" in message) {
+                    "तुम्ही बटाट्याची भाजी बनवू शकता."
+                } else {
+                    "आप आलू टमाटर की सब्ज़ी बना सकते हैं।"
+                }
+                val lang = if ("बटाटा" in message) "mr" else "hi"
+                val locale = if (lang == "mr") "mr-IN" else "hi-IN"
+                return Result.success(
+                    AssistantTurnResult(
+                        reply = reply,
+                        ingredients = listOf("Potato"),
+                        excludedIngredients = emptyList(),
+                        preferences = emptyList(),
+                        cookingTimeMinutes = 20,
+                        shouldRecommend = true,
+                        recommendations = listOf(sampleRecipeMatch()),
+                        detectedLanguage = lang,
+                        languageName = if (lang == "mr") "Marathi" else "Hindi",
+                        ttsLocale = locale
+                    )
+                )
+            }
+
+            override suspend fun explainRecipe(
+                recipe: Recipe,
+                userIngredients: List<String>,
+                conversationHistory: List<ConversationMessage>,
+                language: String?
+            ): Result<AssistantExplainResult> = Result.success(
+                AssistantExplainResult(
+                    explanation = "चलिए आलू टमाटर की सब्ज़ी बनाते हैं।",
+                    detectedLanguage = language,
+                    languageName = "Hindi",
+                    ttsLocale = "hi-IN"
+                )
+            )
+
+            override suspend fun answerRecipeQuestion(
+                question: String,
+                recipe: Recipe,
+                userIngredients: List<String>,
+                currentStepIndex: Int,
+                conversationHistory: List<ConversationMessage>,
+                language: String?,
+                sttLanguageCode: String?
+            ): Result<AssistantChatResult> = Result.success(
+                AssistantChatResult(
+                    answer = "Add about two tablespoons of oil.",
+                    detectedLanguage = "en",
+                    languageName = "English",
+                    ttsLocale = "en-IN"
+                )
+            )
+        }
+
+        val repo = LocalRecipeRepository()
+        val vm = VeggieVoiceViewModel(
+            recipeRepository = repo,
+            recommendationService = LocalRecipeMatcher(repo),
+            savedRecipesRepository = InMemorySavedRecipesRepository(),
+            speechToTextService = null,
+            remoteRecommendationService = null,
+            dispatcher = Dispatchers.Unconfined,
+            cookingAssistantService = fakeAssistant,
+            speechController = fakeTts
+        )
+
+        // Hindi turn
+        vm.submitAssistantMessage("मेरे पास आलू, टमाटर और प्याज हैं।")
+        assertEquals("hi", vm.uiState.value.currentLanguage)
+        assertEquals("hi-IN", fakeTts.spokenLocales.last())
+
+        // Marathi turn
+        vm.submitAssistantMessage("माझ्याकडे बटाटा आणि कांदा आहे.")
+        assertEquals("mr", vm.uiState.value.currentLanguage)
+        assertEquals("mr-IN", fakeTts.spokenLocales.last())
+
+        // Switch to English follow-up
+        vm.openRecipeDetails("aloo_tamatar_ai")
+        vm.askRecipeQuestion("How much oil should I add?")
+        assertEquals("en", vm.uiState.value.currentLanguage)
+        assertEquals("en-IN", fakeTts.spokenLocales.last())
     }
 }

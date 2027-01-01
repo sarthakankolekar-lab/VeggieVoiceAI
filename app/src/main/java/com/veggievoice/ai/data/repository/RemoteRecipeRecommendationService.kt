@@ -131,19 +131,16 @@ class RemoteRecipeRecommendationService(
                 if (id.isEmpty() || name.isEmpty()) continue
 
                 val rawIngredients = obj["ingredients"] as? List<*> ?: continue
-                val ingredients = rawIngredients.mapNotNull { entry ->
-                    val ingMap = entry as? Map<String, Any?> ?: return@mapNotNull null
-                    val ingName = (ingMap["name"] as? String)?.trim().orEmpty()
-                    val ingQty = (ingMap["quantity"] as? String)?.trim().orEmpty()
-                    if (ingName.isEmpty()) null
-                    else RecipeIngredient(name = ingName, quantity = ingQty.ifEmpty { "as needed" })
-                }
+                val ingredients = parseIngredientList(rawIngredients)
                 if (ingredients.isEmpty()) continue
+
+                val optionalIngredients = parseIngredientList(obj["optional_ingredients"] as? List<*>)
 
                 val rawSteps = obj["steps"] as? List<*> ?: continue
                 val steps = rawSteps.mapNotNull { (it as? String)?.trim()?.takeIf(String::isNotEmpty) }
                 if (steps.isEmpty()) continue
 
+                val prepTime = ((obj["prep_time_minutes"] as? Number)?.toInt() ?: 0).coerceAtLeast(0)
                 val cookingTime = ((obj["cooking_time_minutes"] as? Number)?.toInt() ?: 30).coerceAtLeast(1)
                 val difficulty = when ((obj["difficulty"] as? String)?.trim()?.uppercase()) {
                     "MEDIUM" -> Difficulty.MEDIUM
@@ -151,6 +148,8 @@ class RemoteRecipeRecommendationService(
                     else -> Difficulty.EASY
                 }
                 val servings = ((obj["servings"] as? Number)?.toInt() ?: 2).coerceAtLeast(1)
+                val servingSuggestions = (obj["serving_suggestions"] as? String)?.trim().orEmpty()
+                val missingNote = (obj["missing_note"] as? String)?.trim().orEmpty()
                 val matched = toStringList(obj["matched_ingredients"])
                 val missing = toStringList(obj["missing_ingredients"])
 
@@ -165,7 +164,11 @@ class RemoteRecipeRecommendationService(
                     servings = servings,
                     category = "AI Vegetarian",
                     visualType = inferVisualType(name),
-                    isPopular = false
+                    isPopular = false,
+                    prepTimeMinutes = prepTime,
+                    servingSuggestions = servingSuggestions,
+                    optionalIngredients = optionalIngredients,
+                    missingNote = missingNote
                 )
 
                 results.add(
@@ -178,6 +181,18 @@ class RemoteRecipeRecommendationService(
             }
 
             return results
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        private fun parseIngredientList(rawIngredients: List<*>?): List<RecipeIngredient> {
+            if (rawIngredients == null) return emptyList()
+            return rawIngredients.mapNotNull { entry ->
+                val ingMap = entry as? Map<String, Any?> ?: return@mapNotNull null
+                val ingName = (ingMap["name"] as? String)?.trim().orEmpty()
+                val ingQty = (ingMap["quantity"] as? String)?.trim().orEmpty()
+                if (ingName.isEmpty()) null
+                else RecipeIngredient(name = ingName, quantity = ingQty.ifEmpty { "as needed" })
+            }
         }
 
         internal fun toStringList(raw: Any?): List<String> {
