@@ -3,6 +3,10 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
+base {
+    archivesName.set("VeggieVoiceAI-v1.0")
+}
+
 android {
     namespace = "com.veggievoice.ai"
     compileSdk {
