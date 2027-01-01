@@ -308,4 +308,55 @@ class LiveCookingModeTest {
         assertEquals("mr-IN", fakeTts.spoken.last().second)
         assertTrue(fakeTts.spoken.last().first.contains("पायरी 1"))
     }
+
+    @Test
+    fun `hands-free check-in lets user extend timer or tap Yes to speak next step automatically`() {
+        var nowMs = 2_000_000L
+        val fakeTts = FakeTts()
+        val fakeAlarms = FakeAlarmScheduler(exactAllowed = true)
+        val repo = LocalRecipeRepository()
+        val vm = VeggieVoiceViewModel(
+            recipeRepository = repo,
+            recommendationService = LocalRecipeMatcher(repo),
+            savedRecipesRepository = InMemorySavedRecipesRepository(),
+            dispatcher = Dispatchers.Unconfined,
+            speechController = fakeTts,
+            alarmScheduler = fakeAlarms,
+            clockMs = { nowMs },
+            enableTicker = false
+        )
+
+        // Start -> Step 1 spoken (untimed)
+        vm.startLiveCooking(testRecipe)
+        assertFalse(vm.uiState.value.liveCooking.awaitingStepConfirmation)
+
+        // User taps Yes, Done -> Step 2 spoken + 5-min timer auto-started
+        vm.confirmStepDone()
+        assertEquals(1, vm.uiState.value.liveCooking.currentStepIndex)
+        val onionTimer = vm.uiState.value.liveCooking.currentStepTimer!!
+        assertEquals(300, onionTimer.totalSeconds)
+
+        // Timer rings -> check-in prompt shown
+        nowMs += 300_000L
+        vm.reconcileActiveTimers()
+        assertTrue(vm.uiState.value.liveCooking.awaitingStepConfirmation)
+        assertTrue(vm.uiState.value.liveCooking.completedAlertMessage!!.contains("Tap Yes"))
+
+        // User taps +2 min -> alarm rescheduled for 120s, check-in cleared
+        vm.extendStepTimer(120)
+        assertFalse(vm.uiState.value.liveCooking.awaitingStepConfirmation)
+        assertEquals(120, vm.uiState.value.liveCooking.currentStepTimer!!.remainingSeconds)
+        assertEquals(CookingTimerStatus.RUNNING, vm.uiState.value.liveCooking.currentStepTimer!!.status)
+
+        // Extended timer rings again -> user says "Yes" -> moves to Step 3, speaks it, starts 10-min timer!
+        nowMs += 120_000L
+        vm.reconcileActiveTimers()
+        assertTrue(vm.uiState.value.liveCooking.awaitingStepConfirmation)
+
+        vm.handleLiveVoiceCommand("Yes")
+        assertFalse(vm.uiState.value.liveCooking.awaitingStepConfirmation)
+        assertEquals(2, vm.uiState.value.liveCooking.currentStepIndex)
+        assertEquals(600, vm.uiState.value.liveCooking.currentStepTimer!!.totalSeconds)
+        assertTrue(fakeTts.spoken.last().first.contains("Simmer the curry for 10 minutes"))
+    }
 }

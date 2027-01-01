@@ -59,6 +59,8 @@ data class LiveCookingState(
     val statusMessage: String? = null,
     val error: String? = null,
     val completedAlertMessage: String? = null,
+    val awaitingStepConfirmation: Boolean = false,
+    val completedTimerId: String? = null,
     val exactAlarmFallbackActive: Boolean = false,
     val notificationPermissionDenied: Boolean = false,
     val conversation: List<ConversationMessage> = emptyList()
@@ -68,6 +70,13 @@ data class LiveCookingState(
         get() = recipe?.steps?.getOrNull(currentStepIndex).orEmpty()
     val activeTimers: List<CookingTimer>
         get() = timers.filter { it.status == CookingTimerStatus.RUNNING || it.status == CookingTimerStatus.PAUSED }
+    val currentStepTimer: CookingTimer?
+        get() = timers.lastOrNull {
+            it.stepIndex == currentStepIndex &&
+                (it.status == CookingTimerStatus.RUNNING || it.status == CookingTimerStatus.PAUSED)
+        }
+    val suggestedStepDuration
+        get() = com.veggievoice.ai.cooking.CookingStepParser.extractDuration(currentStepText)
 }
 
 data class VeggieVoiceUiState(
@@ -1448,11 +1457,119 @@ class VeggieVoiceViewModel(
         val live = _uiState.value.liveCooking
         tickerJob?.cancel()
         speechController?.stop()
+        com.veggievoice.ai.cooking.CookingTimerAlarmReceiver.stopActiveAlarmSound()
         alarmScheduler?.cancelAll(live.timers.map { it.id })
         sessionStorage?.clear()
         _uiState.update { state ->
             state.copy(liveCooking = LiveCookingState())
         }
+    }
+
+    /**
+     * Silences any active alarm ringtone, clears the step-done prompt, and automatically
+     * moves to the next step (speaking it aloud and auto-starting its timer if it has one).
+     */
+    fun confirmStepDone() {
+        com.veggievoice.ai.cooking.CookingTimerAlarmReceiver.stopActiveAlarmSound()
+        _uiState.update { state ->
+            state.copy(
+                liveCooking = state.liveCooking.copy(
+                    completedAlertMessage = null,
+                    awaitingStepConfirmation = false,
+                    completedTimerId = null
+                )
+            )
+        }
+        nextCookingStep()
+    }
+
+    /**
+     * Silences any active alarm ringtone and starts/extends a timer for the current step
+     * so the assistant stays quiet and rings again when the extra time is up.
+     */
+    fun extendStepTimer(extraSeconds: Int) {
+        if (extraSeconds < 5) return
+        com.veggievoice.ai.cooking.CookingTimerAlarmReceiver.stopActiveAlarmSound()
+        val live = _uiState.value.liveCooking
+        val recipe = live.recipe ?: return
+        val lang = _uiState.value.currentLanguage
+        val now = clockMs()
+        val targetId = live.completedTimerId
+        val existing = live.timers.firstOrNull { it.id == targetId }
+            ?: live.timers.lastOrNull { it.stepIndex == live.currentStepIndex }
+        val label = existing?.label ?: CookingStepParser.extractDuration(live.currentStepText)?.label ?: "Cooking"
+        val nextStepText = recipe.steps.getOrNull(live.currentStepIndex + 1)
+        val completionMsg = CookingStepParser.buildCompletionMessage(
+            label = label,
+            totalSeconds = extraSeconds,
+            nextStepText = nextStepText,
+            languageCode = lang
+        )
+
+        val timer = if (existing != null && existing.status != CookingTimerStatus.RUNNING) {
+            alarmScheduler?.cancelTimer(existing.id)
+            existing.copy(
+                totalSeconds = extraSeconds,
+                remainingSeconds = extraSeconds,
+                endTimeEpochMs = now + extraSeconds * 1000L,
+                status = CookingTimerStatus.RUNNING,
+                completionMessage = completionMsg
+            )
+        } else {
+            CookingTimer(
+                id = "extend_${UUID.randomUUID().toString().take(8)}",
+                label = label,
+                stepIndex = live.currentStepIndex,
+                totalSeconds = extraSeconds,
+                remainingSeconds = extraSeconds,
+                endTimeEpochMs = now + extraSeconds * 1000L,
+                status = CookingTimerStatus.RUNNING,
+                completionMessage = completionMsg,
+                isAutoStarted = false
+            )
+        }
+
+        val sched = alarmScheduler?.scheduleTimer(timer, recipe.name)
+        val durSpeech = CookingStepParser.formatDurationSpeech(extraSeconds, lang)
+        val reply = when (lang) {
+            "hi" -> "ठीक है, $durSpeech और जोड़े गए हैं। समय पूरा होने पर मैं बताऊंगा।"
+            "mr" -> "ठीक आहे, $durSpeech अधिक जोडले आहेत. वेळ झाल्यावर मी सांगेन."
+            else -> "Okay, added $durSpeech. I'll ring again when it's done."
+        }
+
+        _uiState.update { state ->
+            val updatedTimers = if (state.liveCooking.timers.any { it.id == timer.id }) {
+                state.liveCooking.timers.map { if (it.id == timer.id) timer else it }
+            } else {
+                state.liveCooking.timers + timer
+            }
+            state.copy(
+                liveCooking = state.liveCooking.copy(
+                    timers = updatedTimers,
+                    completedAlertMessage = null,
+                    awaitingStepConfirmation = false,
+                    completedTimerId = null,
+                    exactAlarmFallbackActive = state.liveCooking.exactAlarmFallbackActive || (sched?.usedExactFallback == true),
+                    lastAssistantReply = reply,
+                    conversation = (state.liveCooking.conversation + ConversationMessage("assistant", reply)).takeLast(20)
+                )
+            )
+        }
+        persistCookingSession()
+        ensureTickerRunning()
+        speechController?.speak(reply, _uiState.value.currentTtsLocale)
+    }
+
+    /**
+     * Starts the current step's suggested duration timer (if present and not already running).
+     */
+    fun startSuggestedStepTimer() {
+        val live = _uiState.value.liveCooking
+        val recipe = live.recipe ?: return
+        val suggested = live.suggestedStepDuration ?: return
+        val autoId = CookingStepParser.autoTimerId(live.currentStepIndex, suggested.durationSeconds)
+        if (live.timers.any { it.id == autoId && it.status == CookingTimerStatus.RUNNING }) return
+        extendStepTimer(suggested.durationSeconds)
     }
 
     fun startManualTimer(durationSeconds: Int, label: String = "Manual timer"): CookingTimer? {
@@ -1735,7 +1852,7 @@ class VeggieVoiceViewModel(
         }
 
         when (val cmd = CookingStepParser.parseVoiceCommand(cleaned)) {
-            is LiveVoiceCommand.Done -> nextCookingStep()
+            is LiveVoiceCommand.Done -> confirmStepDone()
             is LiveVoiceCommand.PreviousStep -> previousCookingStep()
             is LiveVoiceCommand.Repeat -> repeatCookingStep()
             is LiveVoiceCommand.PauseCooking -> pauseCooking()
@@ -1859,7 +1976,7 @@ class VeggieVoiceViewModel(
 
         if (newlyCompleted.isNotEmpty()) {
             newlyCompleted.forEach { finished ->
-                handleTimerCompletionAlert(finished.completionMessage)
+                handleTimerCompletionAlert(finished.id, finished.completionMessage)
             }
             persistCookingSession()
         }
@@ -1948,15 +2065,17 @@ class VeggieVoiceViewModel(
         _uiState.update { state ->
             state.copy(liveCooking = state.liveCooking.copy(timers = updated))
         }
-        handleTimerCompletionAlert(message.ifBlank { target.completionMessage })
+        handleTimerCompletionAlert(timerId, message.ifBlank { target.completionMessage })
         persistCookingSession()
     }
 
-    private fun handleTimerCompletionAlert(message: String) {
+    private fun handleTimerCompletionAlert(timerId: String, message: String) {
         _uiState.update { state ->
             state.copy(
                 liveCooking = state.liveCooking.copy(
                     completedAlertMessage = message,
+                    awaitingStepConfirmation = true,
+                    completedTimerId = timerId,
                     lastAssistantReply = message,
                     conversation = (state.liveCooking.conversation + ConversationMessage("assistant", message)).takeLast(20)
                 )

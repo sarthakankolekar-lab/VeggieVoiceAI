@@ -36,10 +36,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -55,13 +53,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.veggievoice.ai.R
 import com.veggievoice.ai.audio.WavAudioRecorder
+import com.veggievoice.ai.cooking.CookingStepParser
 import com.veggievoice.ai.cooking.CookingTimer
 import com.veggievoice.ai.cooking.CookingTimerStatus
 import com.veggievoice.ai.ui.components.AssistantStatusBadge
-import com.veggievoice.ai.ui.components.SpeechPlaybackControls
 import com.veggievoice.ai.viewmodel.VeggieVoiceUiState
 import kotlinx.coroutines.launch
 import java.io.File
@@ -71,28 +70,22 @@ import java.io.File
 fun LiveCookingScreen(
     uiState: VeggieVoiceUiState,
     onBack: () -> Unit,
-    onPreviousStep: () -> Unit,
     onRepeatStep: () -> Unit,
-    onNextStep: () -> Unit,
+    onConfirmStepDone: () -> Unit,
+    onStartSuggestedTimer: () -> Unit,
+    onExtendTimer: (Int) -> Unit,
     onPauseCooking: () -> Unit,
     onResumeCooking: () -> Unit,
     onStopCooking: () -> Unit,
     onPauseTimer: (String) -> Unit,
     onResumeTimer: (String) -> Unit,
-    onResetTimer: (String) -> Unit,
     onCancelTimer: (String) -> Unit,
-    onAddQuickTimer: (Int, String) -> Unit,
-    onDismissTimerAlert: () -> Unit,
     onNotificationPermissionGranted: () -> Unit,
     onNotificationPermissionDenied: () -> Unit,
     onRecordingStarted: () -> Unit,
     onMicrophonePermissionDenied: () -> Unit,
     onRecordingError: (String) -> Unit,
     onAudioRecorded: (File?) -> Unit,
-    onPlaySpeech: (String) -> Unit,
-    onPauseSpeech: () -> Unit,
-    onResumeSpeech: () -> Unit,
-    onStopSpeech: () -> Unit,
     onRecordingCancelled: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -159,7 +152,10 @@ fun LiveCookingScreen(
 
     val totalSteps = live.totalSteps.coerceAtLeast(1)
     val displayStepNumber = (live.currentStepIndex + 1).coerceAtMost(totalSteps)
-    val progress = displayStepNumber.toFloat() / totalSteps.toFloat()
+    val progress = if (live.isCompleted) 1f else displayStepNumber.toFloat() / totalSteps.toFloat()
+    val stepTimer = live.currentStepTimer
+    val suggested = live.suggestedStepDuration
+    val otherActiveTimers = live.activeTimers.filter { it.id != stepTimer?.id }
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
@@ -175,7 +171,7 @@ fun LiveCookingScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (live.isCompleted) "Completed" else "Step $displayStepNumber of $totalSteps",
+                            text = if (live.isCompleted) "Dish complete" else "Step $displayStepNumber of $totalSteps",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -185,7 +181,7 @@ fun LiveCookingScreen(
                     IconButton(onClick = onBack) {
                         Icon(
                             painter = painterResource(id = R.drawable.ic_arrow_back),
-                            contentDescription = "Back (keeps timers running)"
+                            contentDescription = "Back (keeps timer running)"
                         )
                     }
                 },
@@ -205,12 +201,12 @@ fun LiveCookingScreen(
                 modifier = Modifier
                     .widthIn(max = 680.dp)
                     .fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Step progress indicator
+                // Step progress bar & live status pill
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -224,7 +220,7 @@ fun LiveCookingScreen(
                             AssistantStatusBadge(status = uiState.liveCookingStatus)
                         }
                         LinearProgressIndicator(
-                            progress = { if (live.isCompleted) 1f else progress },
+                            progress = { progress },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(8.dp),
@@ -234,50 +230,316 @@ fun LiveCookingScreen(
                     }
                 }
 
-                // Timer completed alert banner
-                if (!live.completedAlertMessage.isNullOrBlank()) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(16.dp),
-                            color = MaterialTheme.colorScheme.tertiaryContainer,
-                            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.tertiary)
+                // Current step instruction card (clean, calm, legible across the kitchen)
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            width = if (live.awaitingStepConfirmation) 2.dp else 1.5.dp,
+                            color = if (live.awaitingStepConfirmation) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+                            }
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    painter = painterResource(id = R.drawable.ic_clock),
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                                Text(
-                                    text = live.completedAlertMessage,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(onClick = onDismissTimerAlert) {
-                                    Text("OK")
+                                Surface(
+                                    shape = CircleShape,
+                                    color = if (live.awaitingStepConfirmation) {
+                                        MaterialTheme.colorScheme.tertiaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    }
+                                ) {
+                                    Text(
+                                        text = when {
+                                            live.isCompleted -> "All done!"
+                                            live.awaitingStepConfirmation -> "Timer finished!"
+                                            live.isPaused -> "Paused"
+                                            stepTimer != null -> "Waiting for timer..."
+                                            else -> "Current Step"
+                                        },
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (live.awaitingStepConfirmation) {
+                                            MaterialTheme.colorScheme.onTertiaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onPrimaryContainer
+                                        },
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                                    )
+                                }
+
+                                if (!live.isCompleted) {
+                                    IconButton(onClick = onRepeatStep) {
+                                        Icon(
+                                            painter = painterResource(id = R.drawable.ic_volume_up),
+                                            contentDescription = "Repeat step aloud",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+
+                            Text(
+                                text = if (live.isCompleted) {
+                                    "You finished ${recipe?.name ?: "this dish"}. Enjoy your meal!"
+                                } else {
+                                    live.currentStepText.ifBlank { "No instruction available." }
+                                },
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+
+                            // Spotlight Timer Display when the step timer is actively running/paused
+                            if (stepTimer != null && !live.isCompleted) {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(18.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = stepTimer.label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                                        )
+                                        Text(
+                                            text = stepTimer.formattedRemaining,
+                                            style = MaterialTheme.typography.displaySmall.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 44.sp
+                                            ),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        LinearProgressIndicator(
+                                            progress = { stepTimer.progress },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(8.dp),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            trackColor = MaterialTheme.colorScheme.surface
+                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    if (stepTimer.status == CookingTimerStatus.RUNNING) {
+                                                        onPauseTimer(stepTimer.id)
+                                                    } else {
+                                                        onResumeTimer(stepTimer.id)
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) {
+                                                Icon(
+                                                    painter = painterResource(
+                                                        id = if (stepTimer.status == CookingTimerStatus.RUNNING) {
+                                                            R.drawable.ic_pause
+                                                        } else {
+                                                            R.drawable.ic_play
+                                                        }
+                                                    ),
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    if (stepTimer.status == CookingTimerStatus.RUNNING) "Pause Timer" else "Resume Timer"
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = { onCancelTimer(stepTimer.id) },
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) {
+                                                Text("Cancel")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // When timer finishes: ring + clear 2-choice Check-In prompt!
+                            if (live.awaitingStepConfirmation && !live.isCompleted) {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Text(
+                                            text = live.completedAlertMessage
+                                                ?: "Timer finished! Is this step done?",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                                        )
+
+                                        Button(
+                                            onClick = onConfirmStepDone,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(54.dp),
+                                            shape = RoundedCornerShape(14.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = MaterialTheme.colorScheme.primary
+                                            )
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(id = R.drawable.ic_check),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = if (displayStepNumber >= totalSteps) {
+                                                    "Yes, Dish Is Ready"
+                                                } else {
+                                                    "Yes, Go to Next Step"
+                                                },
+                                                style = MaterialTheme.typography.titleMedium
+                                            )
+                                        }
+
+                                        Text(
+                                            text = "Need more time?",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = { onExtendTimer(60) },
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) { Text("+1 min") }
+                                            OutlinedButton(
+                                                onClick = { onExtendTimer(120) },
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) { Text("+2 min") }
+                                            OutlinedButton(
+                                                onClick = { onExtendTimer(300) },
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) { Text("+5 min") }
+                                        }
+                                    }
+                                }
+                            } else if (!live.isCompleted) {
+                                // Not waiting for timer-ring confirmation:
+                                // Show Start Timer if step has duration and isn't running, plus clean Yes, Done button.
+                                if (stepTimer == null && suggested != null) {
+                                    Button(
+                                        onClick = onStartSuggestedTimer,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(54.dp),
+                                        shape = RoundedCornerShape(14.dp)
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(id = R.drawable.ic_clock),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Start ${CookingStepParser.formatDurationSpeech(suggested.durationSeconds, uiState.currentLanguage)} Timer",
+                                            style = MaterialTheme.typography.titleMedium
+                                        )
+                                    }
+                                }
+
+                                if (stepTimer == null) {
+                                    FilledTonalButton(
+                                        onClick = onConfirmStepDone,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(50.dp),
+                                        shape = RoundedCornerShape(14.dp)
+                                    ) {
+                                        Icon(
+                                            painter = painterResource(id = R.drawable.ic_check),
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            if (displayStepNumber >= totalSteps) "Yes, Finish Cooking" else "Yes, Done"
+                                        )
+                                    }
+                                } else {
+                                    // Timer is running — offer calm early-finish option only as subtle secondary action.
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = { onExtendTimer(120) },
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(12.dp)
+                                        ) { Text("+2 min") }
+                                        OutlinedButton(
+                                            onClick = onConfirmStepDone,
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(12.dp)
+                                        ) { Text("Done Early") }
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                // Permission / fallback notices (only when relevant)
+                // Other background timers (if any multiple timers running simultaneously)
+                if (otherActiveTimers.isNotEmpty()) {
+                    item {
+                        Text(
+                            text = "Other Running Timers",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                    items(items = otherActiveTimers, key = { it.id }) { timer ->
+                        CompactTimerRow(
+                            timer = timer,
+                            onPause = { onPauseTimer(timer.id) },
+                            onResume = { onResumeTimer(timer.id) },
+                            onCancel = { onCancelTimer(timer.id) }
+                        )
+                    }
+                }
+
+                // Compact permission / fallback notice
                 if (live.notificationPermissionDenied || live.exactAlarmFallbackActive) {
                     item {
                         val noticeText = buildString {
                             if (live.notificationPermissionDenied) {
-                                append("Notifications are turned off — background timer alerts won't appear as banners. ")
+                                append("Turn on notifications to see background timer alerts. ")
                             }
                             if (live.exactAlarmFallbackActive) {
-                                append("Using standard Android alarms (exact alarm permission not enabled). Alarms still fire safely.")
+                                append("Using standard Android alarms (exact alarm permission not enabled).")
                             }
                         }.trim()
                         Surface(
@@ -295,118 +557,10 @@ fun LiveCookingScreen(
                     }
                 }
 
-                // Current cooking instruction card
+                // Voice Q&A mic (for asking questions or saying "Yes" / "Add 2 minutes")
                 item {
                     Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer
-                            ) {
-                                Text(
-                                    text = when {
-                                        live.isCompleted -> "All done!"
-                                        live.isPaused -> "Paused • Step $displayStepNumber"
-                                        else -> "Current Step $displayStepNumber"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                                )
-                            }
-
-                            Text(
-                                text = if (live.isCompleted) {
-                                    "You've finished ${recipe?.name ?: "this recipe"}. Enjoy your meal!"
-                                } else {
-                                    live.currentStepText.ifBlank { "No instruction available." }
-                                },
-                                style = MaterialTheme.typography.headlineSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                OutlinedButton(
-                                    onClick = onPreviousStep,
-                                    enabled = live.currentStepIndex > 0,
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Text("Previous")
-                                }
-                                FilledTonalButton(
-                                    onClick = onRepeatStep,
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Text("Repeat")
-                                }
-                                Button(
-                                    onClick = onNextStep,
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Text(if (displayStepNumber >= totalSteps) "Finish" else "Next")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Active countdown timers
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = if (live.timers.isEmpty()) "Timers" else "Active Timers (${live.timers.size})",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            SuggestionChip(
-                                onClick = { onAddQuickTimer(60, "Quick timer") },
-                                label = { Text("+ 1 min") }
-                            )
-                            SuggestionChip(
-                                onClick = { onAddQuickTimer(180, "Quick timer") },
-                                label = { Text("+ 3 min") }
-                            )
-                            SuggestionChip(
-                                onClick = { onAddQuickTimer(300, "Quick timer") },
-                                label = { Text("+ 5 min") }
-                            )
-                        }
-                    }
-                }
-
-                items(items = live.timers, key = { it.id }) { timer ->
-                    CookingTimerCard(
-                        timer = timer,
-                        onPause = { onPauseTimer(timer.id) },
-                        onResume = { onResumeTimer(timer.id) },
-                        onReset = { onResetTimer(timer.id) },
-                        onCancel = { onCancelTimer(timer.id) }
-                    )
-                }
-
-                // Prominent voice command card
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(22.dp),
+                        shape = RoundedCornerShape(20.dp),
                         color = MaterialTheme.colorScheme.surface,
                         border = BorderStroke(
                             width = if (live.isRecordingCommand) 2.dp else 1.dp,
@@ -416,88 +570,66 @@ fun LiveCookingScreen(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(18.dp),
+                                .padding(16.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Surface(
-                                onClick = ::onMicClick,
-                                enabled = !live.isProcessingCommand,
-                                shape = CircleShape,
-                                color = when {
-                                    live.isRecordingCommand -> MaterialTheme.colorScheme.errorContainer
-                                    live.isProcessingCommand -> MaterialTheme.colorScheme.surfaceVariant
-                                    else -> MaterialTheme.colorScheme.primary
-                                },
-                                modifier = Modifier.size(84.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    if (live.isProcessingCommand) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(32.dp),
-                                            strokeWidth = 3.dp,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    } else {
-                                        Icon(
-                                            painter = painterResource(
-                                                id = if (live.isRecordingCommand) R.drawable.ic_stop else R.drawable.ic_mic
-                                            ),
-                                            contentDescription = if (live.isRecordingCommand) "Stop recording" else "Speak command",
-                                            tint = if (live.isRecordingCommand) {
-                                                MaterialTheme.colorScheme.error
-                                            } else {
-                                                MaterialTheme.colorScheme.onPrimary
-                                            },
-                                            modifier = Modifier.size(36.dp)
-                                        )
+                                Surface(
+                                    onClick = ::onMicClick,
+                                    enabled = !live.isProcessingCommand,
+                                    shape = CircleShape,
+                                    color = when {
+                                        live.isRecordingCommand -> MaterialTheme.colorScheme.errorContainer
+                                        live.isProcessingCommand -> MaterialTheme.colorScheme.surfaceVariant
+                                        else -> MaterialTheme.colorScheme.primary
+                                    },
+                                    modifier = Modifier.size(60.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        if (live.isProcessingCommand) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(24.dp),
+                                                strokeWidth = 2.5.dp,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        } else {
+                                            Icon(
+                                                painter = painterResource(
+                                                    id = if (live.isRecordingCommand) R.drawable.ic_stop else R.drawable.ic_mic
+                                                ),
+                                                contentDescription = if (live.isRecordingCommand) "Stop recording" else "Speak to assistant",
+                                                tint = if (live.isRecordingCommand) {
+                                                    MaterialTheme.colorScheme.error
+                                                } else {
+                                                    MaterialTheme.colorScheme.onPrimary
+                                                },
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                        }
                                     }
                                 }
-                            }
-
-                            Text(
-                                text = when {
-                                    live.isRecordingCommand -> "Listening... tap stop to send"
-                                    live.isProcessingCommand -> live.statusMessage ?: "Processing..."
-                                    else -> "Say \"Done\", \"Repeat\", \"Set a timer for 3 minutes\", or ask a question"
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
-
-                            if (!live.lastTranscript.isNullOrBlank()) {
-                                Text(
-                                    text = "You: \"${live.lastTranscript}\"",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-
-                            if (!live.lastAssistantReply.isNullOrBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = when {
+                                            live.isRecordingCommand -> "Listening... tap stop to send"
+                                            live.isProcessingCommand -> live.statusMessage ?: "Thinking..."
+                                            else -> "Ask a question or say \"Yes\""
+                                        },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    if (!live.lastTranscript.isNullOrBlank()) {
                                         Text(
-                                            text = live.lastAssistantReply,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                        SpeechPlaybackControls(
-                                            textToSpeak = live.lastAssistantReply,
-                                            ttsState = uiState.ttsState,
-                                            activeSpeechText = uiState.activeSpeechText,
-                                            onPlay = onPlaySpeech,
-                                            onPause = onPauseSpeech,
-                                            onResume = onResumeSpeech,
-                                            onStop = onStopSpeech,
-                                            languageNotice = uiState.ttsLanguageNotice
+                                            text = "You: \"${live.lastTranscript}\"",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -515,43 +647,45 @@ fun LiveCookingScreen(
                     }
                 }
 
-                // Session control buttons: Pause/Resume & Stop Cooking
+                // Clean bottom primary controls: Pause/Resume & Stop Cooking
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        FilledTonalButton(
-                            onClick = if (live.isPaused) onResumeCooking else onPauseCooking,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp),
-                            shape = RoundedCornerShape(14.dp)
-                        ) {
-                            Icon(
-                                painter = painterResource(
-                                    id = if (live.isPaused) R.drawable.ic_play else R.drawable.ic_pause
-                                ),
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (live.isPaused) "Resume Cooking" else "Pause Cooking")
+                        if (!live.isCompleted) {
+                            OutlinedButton(
+                                onClick = if (live.isPaused) onResumeCooking else onPauseCooking,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(52.dp),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(
+                                        id = if (live.isPaused) R.drawable.ic_play else R.drawable.ic_pause
+                                    ),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (live.isPaused) "Resume" else "Pause", maxLines = 1, softWrap = false)
+                            }
                         }
 
-                        OutlinedButton(
+                        Button(
                             onClick = {
                                 onStopCooking()
                                 onBack()
                             },
                             modifier = Modifier
                                 .weight(1f)
-                                .height(50.dp),
+                                .height(52.dp),
                             shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error
-                            ),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f))
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            )
                         ) {
                             Icon(
                                 painter = painterResource(id = R.drawable.ic_stop),
@@ -559,7 +693,7 @@ fun LiveCookingScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Stop Cooking")
+                            Text("Stop Cooking", maxLines = 1, softWrap = false)
                         }
                     }
                 }
@@ -571,114 +705,39 @@ fun LiveCookingScreen(
 }
 
 @Composable
-private fun CookingTimerCard(
+private fun CompactTimerRow(
     timer: CookingTimer,
     onPause: () -> Unit,
     onResume: () -> Unit,
-    onReset: () -> Unit,
     onCancel: () -> Unit
 ) {
-    val borderColor = when (timer.status) {
-        CookingTimerStatus.COMPLETED -> MaterialTheme.colorScheme.tertiary
-        CookingTimerStatus.RUNNING -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-        else -> MaterialTheme.colorScheme.outlineVariant
-    }
-
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.2.dp, borderColor)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = timer.label,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    val meta = buildString {
-                        if (timer.stepIndex >= 0) append("Step ${timer.stepIndex + 1} • ")
-                        append(
-                            when (timer.status) {
-                                CookingTimerStatus.RUNNING -> "Running"
-                                CookingTimerStatus.PAUSED -> "Paused"
-                                CookingTimerStatus.COMPLETED -> "Complete!"
-                                CookingTimerStatus.CANCELLED -> "Cancelled"
-                            }
-                        )
-                    }
-                    Text(
-                        text = meta,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                Text(
-                    text = timer.formattedRemaining,
-                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
-                    color = when (timer.status) {
-                        CookingTimerStatus.COMPLETED -> MaterialTheme.colorScheme.tertiary
-                        CookingTimerStatus.RUNNING -> MaterialTheme.colorScheme.primary
-                        else -> MaterialTheme.colorScheme.onSurface
-                    }
-                )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(timer.label, style = MaterialTheme.typography.titleMedium)
+                Text(timer.formattedRemaining, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
             }
-
-            LinearProgressIndicator(
-                progress = { timer.progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp),
-                color = if (timer.status == CookingTimerStatus.COMPLETED) {
-                    MaterialTheme.colorScheme.tertiary
-                } else {
-                    MaterialTheme.colorScheme.primary
-                },
-                trackColor = MaterialTheme.colorScheme.surfaceVariant
-            )
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                when (timer.status) {
-                    CookingTimerStatus.RUNNING -> {
-                        FilledTonalButton(
-                            onClick = onPause,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) { Text("Pause") }
-                    }
-                    CookingTimerStatus.PAUSED -> {
-                        FilledTonalButton(
-                            onClick = onResume,
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) { Text("Resume") }
-                    }
-                    else -> {}
+            if (timer.status == CookingTimerStatus.RUNNING) {
+                IconButton(onClick = onPause) {
+                    Icon(painter = painterResource(id = R.drawable.ic_pause), contentDescription = "Pause timer")
                 }
-                OutlinedButton(
-                    onClick = onReset,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp)
-                ) { Text("Reset") }
-                OutlinedButton(
-                    onClick = onCancel,
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp)
-                ) { Text("Cancel") }
+            } else {
+                IconButton(onClick = onResume) {
+                    Icon(painter = painterResource(id = R.drawable.ic_play), contentDescription = "Resume timer")
+                }
+            }
+            IconButton(onClick = onCancel) {
+                Icon(painter = painterResource(id = R.drawable.ic_close), contentDescription = "Cancel timer")
             }
         }
     }

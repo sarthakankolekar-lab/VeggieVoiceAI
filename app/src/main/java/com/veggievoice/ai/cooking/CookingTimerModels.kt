@@ -166,8 +166,10 @@ object CookingStepParser {
             .replace(Regex("\\s+"), " ")
             .trim()
 
-        // Manual timer request (check early so "set a timer for 3 minutes" isn't treated as a question).
-        val mentionsTimer = "timer" in lower || "टाइमर" in lower || "टायमर" in lower || "alarm" in lower
+        // Manual timer / extend timer request
+        val mentionsTimer = "timer" in lower || "टाइमर" in lower || "टायमर" in lower || "alarm" in lower ||
+            "more time" in lower || "increase" in lower || "extend" in lower || "more minute" in lower ||
+            "और समय" in lower || "अधिक वेळ" in lower
         if (mentionsTimer && !("left" in lower || "remaining" in lower || "बचा" in lower || "बाकी" in lower)) {
             val parsed = extractDuration(cleaned)
             if (parsed != null) {
@@ -225,14 +227,16 @@ object CookingStepParser {
             return LiveVoiceCommand.Repeat
         }
 
-        // Done / Next step
+        // Done / Yes / Next step
         if (
             lower in setOf(
+                "yes", "yeah", "yep", "yes done", "yes go next", "go next", "move on",
                 "done", "next", "next step", "finished", "ready", "okay next", "ok next",
-                "ho gaya", "hogaya", "agla", "agla step", "झाले", "पुढे", "पुढची स्टेप", "हो गया", "अगला स्टेप"
+                "ho gaya", "hogaya", "agla", "agla step", "haan", "ha",
+                "झाले", "पुढे", "पुढची स्टेप", "हो", "होय", "हो गया", "अगला स्टेप", "हां", "हाँ"
             ) ||
             "next step" in lower || "finished this step" in lower || "completed this step" in lower ||
-            "i am done" in lower || "i'm done" in lower
+            "i am done" in lower || "i'm done" in lower || "go next" in lower
         ) {
             return LiveVoiceCommand.Done
         }
@@ -272,23 +276,23 @@ object CookingStepParser {
         return when (languageCode) {
             "hi" -> {
                 if (!nextStepText.isNullOrBlank()) {
-                    "आपका $dur का $label टाइमर पूरा हो गया है। अब अगला कदम: $nextStepText"
+                    "आपका $dur का $label टाइमर पूरा हो गया है! क्या यह कदम पूरा हुआ? अगले कदम के लिए हां दबाएं, या और समय जोड़ें।"
                 } else {
-                    "आपका $dur का $label टाइमर पूरा हो गया है। कृपया जांच लें।"
+                    "आपका $dur का $label टाइमर पूरा हो गया है! क्या डिश तैयार है? पूरा करने के लिए हां दबाएं, या और समय जोड़ें।"
                 }
             }
             "mr" -> {
                 if (!nextStepText.isNullOrBlank()) {
-                    "तुमचा $dur चा $label टायमर पूर्ण झाला आहे. आता पुढची पायरी: $nextStepText"
+                    "तुमचा $dur चा $label टायमर पूर्ण झाला आहे! ही पायरी पूर्ण झाली का? पुढच्या पायरीसाठी हो दाबा, किंवा अधिक वेळ जोडा."
                 } else {
-                    "तुमचा $dur चा $label टायमर पूर्ण झाला आहे. कृपया तपासून घ्या."
+                    "तुमचा $dur चा $label टायमर पूर्ण झाला आहे! पदार्थ तयार आहे का? पूर्ण करण्यासाठी हो दाबा, किंवा अधिक वेळ जोडा."
                 }
             }
             else -> {
                 if (!nextStepText.isNullOrBlank()) {
-                    "Your $dur $label timer is complete. Now: $nextStepText"
+                    "Your $dur $label timer is complete! Is this step done? Tap Yes to go to the next step, or add more time."
                 } else {
-                    "Your $dur $label timer is complete. Please check the dish."
+                    "Your $dur $label timer is complete! Is the dish ready? Tap Yes to finish, or add more time."
                 }
             }
         }

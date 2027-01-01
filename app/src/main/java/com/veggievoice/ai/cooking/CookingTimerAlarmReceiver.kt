@@ -131,19 +131,19 @@ class CookingTimerAlarmReceiver : BroadcastReceiver() {
     }
 
     private fun playBriefAlarmSound(context: Context) {
+        stopActiveAlarmSound()
         try {
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
                 ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
                 ?: return
             val ringtone = RingtoneManager.getRingtone(context.applicationContext, uri) ?: return
+            activeRingtone = ringtone
             ringtone.play()
             Handler(Looper.getMainLooper()).postDelayed({
-                try {
-                    if (ringtone.isPlaying) ringtone.stop()
-                } catch (_: Exception) {
-                    // Ignore cleanup errors
+                if (activeRingtone === ringtone) {
+                    stopActiveAlarmSound()
                 }
-            }, 4_000L)
+            }, 15_000L)
         } catch (_: Exception) {
             // Fail gracefully on devices without ringtone playback
         }
@@ -157,5 +157,20 @@ class CookingTimerAlarmReceiver : BroadcastReceiver() {
         const val EXTRA_RECIPE_NAME = "extra_recipe_name"
         const val EXTRA_STEP_NUMBER = "extra_step_number"
         const val EXTRA_MESSAGE = "extra_message"
+
+        @Volatile
+        private var activeRingtone: android.media.Ringtone? = null
+
+        fun stopActiveAlarmSound() {
+            val ringtone = activeRingtone ?: return
+            activeRingtone = null
+            try {
+                if (ringtone.isPlaying) {
+                    ringtone.stop()
+                }
+            } catch (_: Exception) {
+                // Ignore cleanup errors
+            }
+        }
     }
 }
