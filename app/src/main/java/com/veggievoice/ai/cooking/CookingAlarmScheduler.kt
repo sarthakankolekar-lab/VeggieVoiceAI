@@ -46,6 +46,7 @@ class AndroidTimerAlarmScheduler(
     }
 
     override fun scheduleTimer(timer: CookingTimer, recipeName: String): AlarmScheduleResult {
+        CookingTimerAlarmReceiver.clearDismissed(timer.id)
         val manager = alarmManager ?: return AlarmScheduleResult(scheduled = false, usedExactFallback = true)
         val pendingIntent = buildPendingIntent(timer, recipeName)
 
@@ -72,6 +73,7 @@ class AndroidTimerAlarmScheduler(
     }
 
     override fun cancelTimer(timerId: String) {
+        CookingTimerAlarmReceiver.markDismissed(timerId, context)
         val manager = alarmManager
         val intent = Intent(context, CookingTimerAlarmReceiver::class.java).apply {
             action = CookingTimerAlarmReceiver.ACTION_TIMER_FINISHED
@@ -91,6 +93,7 @@ class AndroidTimerAlarmScheduler(
     }
 
     override fun cancelAll(timerIds: Collection<String>) {
+        CookingTimerAlarmReceiver.stopActiveAlarmSound(context)
         timerIds.forEach { cancelTimer(it) }
     }
 
@@ -106,7 +109,7 @@ class AndroidTimerAlarmScheduler(
     }
 
     override fun stopAlarmNow() {
-        CookingTimerAlarmReceiver.stopActiveAlarmSound()
+        CookingTimerAlarmReceiver.stopActiveAlarmSound(context)
     }
 
     private fun buildPendingIntent(timer: CookingTimer, recipeName: String): PendingIntent {

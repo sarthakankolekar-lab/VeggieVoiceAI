@@ -64,7 +64,8 @@ class CookingTimerAlarmReceiver : BroadcastReceiver() {
     }
 
     companion object {
-        const val CHANNEL_ID = "veggievoice_cooking_timers"
+        const val CHANNEL_ID = "veggievoice_cooking_timers_v2"
+        private const val LEGACY_CHANNEL_ID = "veggievoice_cooking_timers"
         const val ACTION_TIMER_FINISHED = "com.veggievoice.ai.ACTION_TIMER_FINISHED"
         const val EXTRA_TIMER_ID = "extra_timer_id"
         const val EXTRA_TIMER_LABEL = "extra_timer_label"
@@ -74,22 +75,49 @@ class CookingTimerAlarmReceiver : BroadcastReceiver() {
 
         private const val MAX_RING_DURATION_MS = 60_000L
 
+        private val alarmLock = Any()
         private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
-        @Volatile
-        private var activeRingtone: Ringtone? = null
-        @Volatile
+        private val activeRingtones = mutableListOf<Ringtone>()
         private var activeVibrator: Vibrator? = null
-        @Volatile
+        private val activeNotificationIds = mutableSetOf<Int>()
+        private val dismissedTimerIds = mutableSetOf<String>()
+        private var activeAlertTimerId: String? = null
         private var lastAlertTimerId: String? = null
-        @Volatile
         private var lastAlertTimestampMs: Long = 0L
 
         private val autoStopRunnable = Runnable { stopActiveAlarmSound() }
 
         /**
-         * Posts a high-priority notification, plays an audible looping alarm ringtone
-         * using USAGE_ALARM, and vibrates. Safe to call from both foreground ticker and
-         * background BroadcastReceiver (deduplicated within 5 seconds per timer ID).
+         * Allows a re-scheduled / extended timer ID to ring again when its new deadline fires.
+         */
+        fun clearDismissed(timerId: String) {
+            if (timerId.isBlank()) return
+            synchronized(alarmLock) {
+                dismissedTimerIds.remove(timerId)
+                if (lastAlertTimerId == timerId) {
+                    lastAlertTimerId = null
+                    lastAlertTimestampMs = 0L
+                }
+            }
+        }
+
+        /**
+         * Marks a timer ID as dismissed so late AlarmManager broadcasts cannot restart the alarm.
+         */
+        fun markDismissed(timerId: String, context: Context? = null) {
+            if (timerId.isBlank()) return
+            synchronized(alarmLock) {
+                dismissedTimerIds.add(timerId)
+                if (activeAlertTimerId == timerId) {
+                    stopActiveAlarmSoundLocked(context)
+                }
+            }
+        }
+
+        /**
+         * Posts a high-priority silent alarm notification (so NotificationManager never plays a
+         * second unstoppable sound) and plays our single controllable looping USAGE_ALARM
+         * ringtone + vibration. Thread-safe and deduplicated per timer ID.
          */
         fun triggerAlarmAlert(
             context: Context,
@@ -100,27 +128,55 @@ class CookingTimerAlarmReceiver : BroadcastReceiver() {
             message: String
         ) {
             val now = System.currentTimeMillis()
-            if (timerId.isNotBlank() && timerId == lastAlertTimerId && (now - lastAlertTimestampMs) < 5_000L) {
-                return
-            }
-            lastAlertTimerId = timerId
-            lastAlertTimestampMs = now
+            synchronized(alarmLock) {
+                if (timerId.isNotBlank() && timerId in dismissedTimerIds) {
+                    return
+                }
+                if (timerId.isNotBlank() && timerId == lastAlertTimerId && (now - lastAlertTimestampMs) < 5_000L) {
+                    return
+                }
+                lastAlertTimerId = timerId
+                lastAlertTimestampMs = now
+                activeAlertTimerId = timerId.ifBlank { null }
 
-            ensureNotificationChannel(context)
-            postNotification(context, timerId, recipeName, label, stepNumber, message)
-            startAlarmRingtoneAndVibration(context)
+                ensureNotificationChannel(context)
+                postNotification(context, timerId, recipeName, label, stepNumber, message)
+                startAlarmRingtoneAndVibrationLocked(context)
+            }
         }
 
-        fun stopActiveAlarmSound() {
-            mainHandler.removeCallbacks(autoStopRunnable)
-            val ringtone = activeRingtone
-            activeRingtone = null
+        /**
+         * Unconditionally stops all active alarm ringtones, cancels vibration, marks the
+         * currently ringing timer as dismissed, and clears posted timer notifications.
+         */
+        fun stopActiveAlarmSound(context: Context? = null) {
+            synchronized(alarmLock) {
+                activeAlertTimerId?.let { dismissedTimerIds.add(it) }
+                stopActiveAlarmSoundLocked(context)
+            }
+        }
+
+        private fun stopActiveAlarmSoundLocked(context: Context?) {
+            activeAlertTimerId = null
             try {
-                if (ringtone?.isPlaying == true) {
-                    ringtone.stop()
-                }
+                mainHandler.removeCallbacks(autoStopRunnable)
             } catch (_: Exception) {
-                // Ignore cleanup errors
+                // Ignore if handler not initialized
+            }
+
+            // Always call isLooping = false and stop() unconditionally (do NOT gate on isPlaying,
+            // because isPlaying can return false while a looping Ringtone is still starting on OEM ROMs).
+            val toStop = activeRingtones.toList()
+            activeRingtones.clear()
+            for (ringtone in toStop) {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        ringtone.isLooping = false
+                    }
+                    ringtone.stop()
+                } catch (_: Exception) {
+                    // Ignore cleanup errors
+                }
             }
 
             val vibrator = activeVibrator
@@ -130,10 +186,23 @@ class CookingTimerAlarmReceiver : BroadcastReceiver() {
             } catch (_: Exception) {
                 // Ignore cleanup errors
             }
+
+            val notifIds = activeNotificationIds.toList()
+            if (context != null && notifIds.isNotEmpty()) {
+                val manager = context.applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                notifIds.forEach { id ->
+                    try {
+                        manager?.cancel(id)
+                    } catch (_: Exception) {
+                        // Ignore cleanup errors
+                    }
+                }
+                activeNotificationIds.clear()
+            }
         }
 
-        private fun startAlarmRingtoneAndVibration(context: Context) {
-            stopActiveAlarmSound()
+        private fun startAlarmRingtoneAndVibrationLocked(context: Context) {
+            stopActiveAlarmSoundLocked(context)
             val appCtx = context.applicationContext
 
             try {
@@ -150,7 +219,7 @@ class CookingTimerAlarmReceiver : BroadcastReceiver() {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                             ringtone.isLooping = true
                         }
-                        activeRingtone = ringtone
+                        activeRingtones.add(ringtone)
                         ringtone.play()
                     }
                 }
@@ -175,19 +244,24 @@ class CookingTimerAlarmReceiver : BroadcastReceiver() {
                 // Fail gracefully if vibrator is unavailable
             }
 
-            mainHandler.postDelayed(autoStopRunnable, MAX_RING_DURATION_MS)
+            try {
+                mainHandler.postDelayed(autoStopRunnable, MAX_RING_DURATION_MS)
+            } catch (_: Exception) {
+                // Ignore if main looper unavailable
+            }
         }
 
         private fun ensureNotificationChannel(context: Context) {
             val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            // Remove the old sound-playing channel so Android never plays a separate unstoppable alarm.
+            try {
+                if (manager.getNotificationChannel(LEGACY_CHANNEL_ID) != null) {
+                    manager.deleteNotificationChannel(LEGACY_CHANNEL_ID)
+                }
+            } catch (_: Exception) {
+                // Ignore cleanup errors
+            }
             if (manager.getNotificationChannel(CHANNEL_ID) != null) return
-
-            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            val audioAttributes = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_ALARM)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
 
             val channel = NotificationChannel(
                 CHANNEL_ID,
@@ -195,9 +269,10 @@ class CookingTimerAlarmReceiver : BroadcastReceiver() {
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
                 description = "Alerts when a VeggieVoice AI cooking step timer finishes."
-                enableVibration(true)
-                vibrationPattern = longArrayOf(0, 500, 300, 500, 300)
-                setSound(alarmUri, audioAttributes)
+                // Sound and vibration are controlled directly by activeRingtones/activeVibrator
+                // so tapping Yes or Stop Alarm silences everything immediately.
+                enableVibration(false)
+                setSound(null, null)
             }
             manager.createNotificationChannel(channel)
         }
@@ -234,11 +309,13 @@ class CookingTimerAlarmReceiver : BroadcastReceiver() {
                 .setStyle(NotificationCompat.BigTextStyle().bigText(message))
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
                 .setCategory(NotificationCompat.CATEGORY_ALARM)
+                .setSilent(true)
                 .setAutoCancel(true)
                 .setContentIntent(contentPendingIntent)
                 .build()
 
             val notifId = AndroidTimerAlarmScheduler.requestCodeFor(timerId.ifBlank { label })
+            activeNotificationIds.add(notifId)
             try {
                 manager.notify(notifId, notification)
             } catch (_: SecurityException) {

@@ -1470,15 +1470,25 @@ class VeggieVoiceViewModel(
      * Silences an actively ringing alarm and vibration immediately without advancing the step.
      */
     fun silenceAlarm() {
+        val live = _uiState.value.liveCooking
         alarmScheduler?.stopAlarmNow()
+        live.completedTimerId?.let { alarmScheduler?.cancelTimer(it) }
+        live.timers.filter { it.status == CookingTimerStatus.COMPLETED }.forEach {
+            alarmScheduler?.cancelTimer(it.id)
+        }
     }
 
     /**
-     * Silences any active alarm ringtone, clears the step-done prompt, and automatically
-     * moves to the next step (speaking it aloud and auto-starting its timer if it has one).
+     * Silences any active alarm ringtone, cancels pending/completed alarm notifications
+     * for the finished timer, clears the step-done prompt, and moves to the next step.
      */
     fun confirmStepDone() {
+        val live = _uiState.value.liveCooking
         alarmScheduler?.stopAlarmNow()
+        live.completedTimerId?.let { alarmScheduler?.cancelTimer(it) }
+        live.timers
+            .filter { it.stepIndex == live.currentStepIndex || it.status == CookingTimerStatus.COMPLETED }
+            .forEach { alarmScheduler?.cancelTimer(it.id) }
         _uiState.update { state ->
             state.copy(
                 liveCooking = state.liveCooking.copy(

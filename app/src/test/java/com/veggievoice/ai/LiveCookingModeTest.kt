@@ -376,8 +376,11 @@ class LiveCookingModeTest {
         vm.reconcileActiveTimers()
         assertTrue(vm.uiState.value.liveCooking.awaitingStepConfirmation)
 
+        val stopsBeforeConfirm = fakeAlarms.alarmStoppedCount
         vm.handleLiveVoiceCommand("Yes")
         assertFalse(vm.uiState.value.liveCooking.awaitingStepConfirmation)
+        assertTrue(fakeAlarms.alarmStoppedCount > stopsBeforeConfirm)
+        assertFalse(fakeAlarms.scheduled.containsKey(onionTimer.id))
         assertEquals(2, vm.uiState.value.liveCooking.currentStepIndex)
         assertNull(vm.uiState.value.liveCooking.currentStepTimer)
         assertEquals(600, vm.uiState.value.liveCooking.suggestedStepDuration.durationSeconds)
