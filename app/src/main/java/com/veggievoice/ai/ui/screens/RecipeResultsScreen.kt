@@ -81,6 +81,7 @@ fun RecipeResultsScreen(
     onPauseSpeech: () -> Unit,
     onResumeSpeech: () -> Unit,
     onStopSpeech: () -> Unit,
+    onRecordingCancelled: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -90,6 +91,7 @@ fun RecipeResultsScreen(
     DisposableEffect(audioRecorder) {
         onDispose {
             audioRecorder.cancelRecording()
+            onRecordingCancelled()
         }
     }
 

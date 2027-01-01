@@ -6,6 +6,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import com.veggievoice.ai.audio.AndroidTtsController
+import com.veggievoice.ai.cooking.AndroidTimerAlarmScheduler
+import com.veggievoice.ai.cooking.SharedPreferencesCookingSessionStorage
 import com.veggievoice.ai.data.repository.FastApiGnaniSttService
 import com.veggievoice.ai.data.repository.LocalRecipeMatcher
 import com.veggievoice.ai.data.repository.LocalRecipeRepository
@@ -26,6 +28,8 @@ class MainActivity : ComponentActivity() {
         val remoteRecommender = RemoteRecipeRecommendationService(BuildConfig.BACKEND_BASE_URL)
         val cookingAssistantService = RemoteCookingAssistantService(BuildConfig.BACKEND_BASE_URL)
         val ttsController = AndroidTtsController(applicationContext)
+        val alarmScheduler = AndroidTimerAlarmScheduler(applicationContext)
+        val sessionStorage = SharedPreferencesCookingSessionStorage(applicationContext)
         VeggieVoiceViewModel.Factory(
             recipeRepository = recipeRepository,
             recommendationService = matcher,
@@ -33,7 +37,9 @@ class MainActivity : ComponentActivity() {
             speechToTextService = sttService,
             remoteRecommendationService = remoteRecommender,
             cookingAssistantService = cookingAssistantService,
-            speechController = ttsController
+            speechController = ttsController,
+            alarmScheduler = alarmScheduler,
+            sessionStorage = sessionStorage
         )
     }
 
@@ -45,5 +51,10 @@ class MainActivity : ComponentActivity() {
                 VeggieVoiceApp(viewModel = viewModel)
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.reconcileActiveTimers()
     }
 }

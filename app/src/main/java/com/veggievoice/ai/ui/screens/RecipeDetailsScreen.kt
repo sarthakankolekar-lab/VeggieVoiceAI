@@ -90,6 +90,8 @@ fun RecipeDetailsScreen(
     onPauseSpeech: () -> Unit,
     onResumeSpeech: () -> Unit,
     onStopSpeech: () -> Unit,
+    onStartLiveCooking: () -> Unit = {},
+    onRecordingCancelled: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -100,6 +102,7 @@ fun RecipeDetailsScreen(
     DisposableEffect(audioRecorder) {
         onDispose {
             audioRecorder.cancelRecording()
+            onRecordingCancelled()
         }
     }
 
@@ -267,21 +270,48 @@ fun RecipeDetailsScreen(
                             }
 
                             Button(
-                                onClick = onExplainRecipe,
-                                enabled = !uiState.isExplainingRecipe,
+                                onClick = onStartLiveCooking,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(52.dp),
+                                    .height(54.dp),
                                 shape = RoundedCornerShape(14.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.primary
                                 )
                             ) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_play),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (
+                                        uiState.liveCooking.isActive &&
+                                        uiState.liveCooking.recipe?.id == recipe.id &&
+                                        !uiState.liveCooking.isCompleted
+                                    ) {
+                                        "Resume Live Cooking"
+                                    } else {
+                                        "Start Live Cooking"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium
+                                )
+                            }
+
+                            FilledTonalButton(
+                                onClick = onExplainRecipe,
+                                enabled = !uiState.isExplainingRecipe,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
                                 if (uiState.isExplainingRecipe) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(18.dp),
                                         strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
                                     )
                                 } else {
                                     Icon(
@@ -617,13 +647,16 @@ private fun RecipeVoiceAssistantCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "Ask While Cooking",
                     style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 AssistantStatusBadge(status = uiState.recipeAssistantStatus)
             }

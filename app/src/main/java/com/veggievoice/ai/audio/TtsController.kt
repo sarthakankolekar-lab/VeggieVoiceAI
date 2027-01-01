@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
 
 enum class SpeechPlaybackState {
     IDLE,
@@ -36,7 +37,8 @@ interface SpeechController {
 
 /**
  * Built-in Android TextToSpeech controller supporting:
- * - Play, Pause, Resume, and Stop via sentence-level chunking (including Devanagari '।')
+ * - Immediate Stop (clears queue & chunks, updates UI state synchronously, blocks stale callbacks)
+ * - Reliable Play, Pause, and Resume via sentence-level chunking (including Devanagari '।')
  * - Dynamic language/voice selection for English, Hindi, Marathi, and other Indian languages
  * - Graceful fallback with a user-facing notice when a voice pack is not installed
  */
@@ -56,52 +58,67 @@ class AndroidTtsController(context: Context) : SpeechController {
     override val languageNotice: StateFlow<String?> = _languageNotice.asStateFlow()
 
     private var tts: TextToSpeech? = null
+    @Volatile
     private var isInitialized = false
+    @Volatile
     private var isReleased = false
+    @Volatile
     private var pendingAutoPlay = false
+    @Volatile
     private var requestedLanguageTag = "en-IN"
 
     private var chunks: List<String> = emptyList()
     private var currentChunkIndex = 0
-    private var playbackSessionId = 0L
+    private val playbackSessionId = AtomicLong(0L)
 
     init {
-        tts = TextToSpeech(context.applicationContext) { status ->
-            mainHandler.post {
-                if (isReleased) return@post
-                if (status == TextToSpeech.SUCCESS) {
-                    val engine = tts ?: return@post
-                    engine.setSpeechRate(0.96f)
-                    engine.setPitch(1.0f)
-                    engine.setOnUtteranceProgressListener(progressListener)
-                    isInitialized = true
-                    applyBestAvailableLocale(engine, requestedLanguageTag)
-                    _playbackState.value = SpeechPlaybackState.IDLE
-                    if (pendingAutoPlay && chunks.isNotEmpty()) {
+        tts = try {
+            TextToSpeech(context.applicationContext) { status ->
+                runOnMain {
+                    if (isReleased) return@runOnMain
+                    if (status == TextToSpeech.SUCCESS) {
+                        val engine = tts ?: return@runOnMain
+                        engine.setSpeechRate(0.96f)
+                        engine.setPitch(1.0f)
+                        engine.setOnUtteranceProgressListener(progressListener)
+                        isInitialized = true
+                        applyBestAvailableLocale(engine, requestedLanguageTag)
+                        if (pendingAutoPlay && chunks.isNotEmpty()) {
+                            pendingAutoPlay = false
+                            speakCurrentChunk()
+                        } else {
+                            _playbackState.value = SpeechPlaybackState.IDLE
+                        }
+                    } else {
+                        isInitialized = false
                         pendingAutoPlay = false
-                        speakCurrentChunk()
+                        chunks = emptyList()
+                        _playbackState.value = SpeechPlaybackState.UNAVAILABLE
+                        _languageNotice.value = "Text-to-Speech is unavailable on this device."
                     }
-                } else {
-                    isInitialized = false
-                    _playbackState.value = SpeechPlaybackState.UNAVAILABLE
-                    _languageNotice.value = "Text-to-Speech is unavailable on this device."
                 }
             }
+        } catch (_: Exception) {
+            isInitialized = false
+            _playbackState.value = SpeechPlaybackState.UNAVAILABLE
+            _languageNotice.value = "Text-to-Speech is unavailable on this device."
+            null
         }
     }
 
     private val progressListener = object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String?) {
-            mainHandler.post {
-                if (!isCurrentSession(utteranceId)) return@post
+            runOnMain {
+                if (isReleased || !isCurrentSession(utteranceId)) return@runOnMain
+                if (_playbackState.value == SpeechPlaybackState.SPEAKING) return@runOnMain
                 _playbackState.value = SpeechPlaybackState.SPEAKING
             }
         }
 
         override fun onDone(utteranceId: String?) {
-            mainHandler.post {
-                if (!isCurrentSession(utteranceId)) return@post
-                if (_playbackState.value != SpeechPlaybackState.SPEAKING) return@post
+            runOnMain {
+                if (isReleased || !isCurrentSession(utteranceId)) return@runOnMain
+                if (_playbackState.value != SpeechPlaybackState.SPEAKING) return@runOnMain
                 if (currentChunkIndex + 1 < chunks.size) {
                     currentChunkIndex++
                     speakCurrentChunk()
@@ -114,28 +131,38 @@ class AndroidTtsController(context: Context) : SpeechController {
 
         @Deprecated("Deprecated in Java")
         override fun onError(utteranceId: String?) {
-            mainHandler.post {
-                if (!isCurrentSession(utteranceId)) return@post
+            runOnMain {
+                if (isReleased || !isCurrentSession(utteranceId)) return@runOnMain
+                currentChunkIndex = 0
                 _playbackState.value = SpeechPlaybackState.IDLE
             }
         }
 
         override fun onError(utteranceId: String?, errorCode: Int) {
-            mainHandler.post {
-                if (!isCurrentSession(utteranceId)) return@post
+            runOnMain {
+                if (isReleased || !isCurrentSession(utteranceId)) return@runOnMain
+                currentChunkIndex = 0
                 _playbackState.value = SpeechPlaybackState.IDLE
             }
         }
     }
 
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
+        }
+    }
+
     private fun isCurrentSession(utteranceId: String?): Boolean {
-        val prefix = "vv_${playbackSessionId}_"
+        val prefix = "vv_${playbackSessionId.get()}_"
         return utteranceId != null && utteranceId.startsWith(prefix)
     }
 
     override fun setLanguage(languageTag: String) {
-        mainHandler.post {
-            if (isReleased) return@post
+        runOnMain {
+            if (isReleased) return@runOnMain
             requestedLanguageTag = languageTag
             val engine = tts
             if (isInitialized && engine != null) {
@@ -152,20 +179,28 @@ class AndroidTtsController(context: Context) : SpeechController {
             ?.takeIf { it.isNotBlank() }
             ?: LanguageUtils.detectLanguage(cleaned).ttsLocaleTag
 
-        mainHandler.post {
-            if (isReleased) return@post
+        runOnMain {
+            if (isReleased) return@runOnMain
+            if (_playbackState.value == SpeechPlaybackState.UNAVAILABLE) return@runOnMain
+
+            // Invalidate any previous queued/in-flight utterance callbacks immediately.
+            playbackSessionId.incrementAndGet()
+            stopEngineSafely()
+
             requestedLanguageTag = resolvedTag
-            playbackSessionId++
-            tts?.stop()
             _activeText.value = cleaned
             chunks = splitIntoSentences(cleaned)
             currentChunkIndex = 0
 
+            if (chunks.isEmpty()) {
+                _playbackState.value = SpeechPlaybackState.IDLE
+                return@runOnMain
+            }
+
             if (!isInitialized) {
-                if (_playbackState.value == SpeechPlaybackState.UNAVAILABLE) return@post
                 pendingAutoPlay = true
                 _playbackState.value = SpeechPlaybackState.SPEAKING
-                return@post
+                return@runOnMain
             }
 
             tts?.let { applyBestAvailableLocale(it, resolvedTag) }
@@ -174,41 +209,47 @@ class AndroidTtsController(context: Context) : SpeechController {
     }
 
     override fun pause() {
-        mainHandler.post {
-            if (isReleased) return@post
+        runOnMain {
+            if (isReleased) return@runOnMain
             if (_playbackState.value == SpeechPlaybackState.SPEAKING) {
                 pendingAutoPlay = false
-                playbackSessionId++
-                tts?.stop()
+                playbackSessionId.incrementAndGet()
+                stopEngineSafely()
                 _playbackState.value = SpeechPlaybackState.PAUSED
             }
         }
     }
 
     override fun resume() {
-        mainHandler.post {
-            if (isReleased) return@post
-            if (_playbackState.value == SpeechPlaybackState.PAUSED && chunks.isNotEmpty()) {
-                if (!isInitialized) {
-                    pendingAutoPlay = true
-                    _playbackState.value = SpeechPlaybackState.SPEAKING
-                } else {
-                    if (currentChunkIndex >= chunks.size) currentChunkIndex = 0
-                    tts?.let { applyBestAvailableLocale(it, requestedLanguageTag) }
-                    speakCurrentChunk()
+        runOnMain {
+            if (isReleased) return@runOnMain
+            when {
+                _playbackState.value == SpeechPlaybackState.PAUSED && chunks.isNotEmpty() -> {
+                    playbackSessionId.incrementAndGet()
+                    if (!isInitialized) {
+                        pendingAutoPlay = true
+                        _playbackState.value = SpeechPlaybackState.SPEAKING
+                    } else {
+                        if (currentChunkIndex !in chunks.indices) currentChunkIndex = 0
+                        tts?.let { applyBestAvailableLocale(it, requestedLanguageTag) }
+                        speakCurrentChunk()
+                    }
                 }
-            } else if (_playbackState.value == SpeechPlaybackState.IDLE && !_activeText.value.isNullOrBlank()) {
-                speak(_activeText.value!!, requestedLanguageTag)
+                _playbackState.value == SpeechPlaybackState.IDLE && !_activeText.value.isNullOrBlank() -> {
+                    speak(_activeText.value!!, requestedLanguageTag)
+                }
             }
         }
     }
 
     override fun stop() {
-        mainHandler.post {
-            if (isReleased) return@post
-            pendingAutoPlay = false
-            playbackSessionId++
-            tts?.stop()
+        // Bump session ID immediately on caller thread so no background callback can advance chunks.
+        playbackSessionId.incrementAndGet()
+        pendingAutoPlay = false
+        runOnMain {
+            if (isReleased) return@runOnMain
+            stopEngineSafely()
+            chunks = emptyList()
             currentChunkIndex = 0
             if (_playbackState.value != SpeechPlaybackState.UNAVAILABLE) {
                 _playbackState.value = SpeechPlaybackState.IDLE
@@ -217,15 +258,30 @@ class AndroidTtsController(context: Context) : SpeechController {
     }
 
     override fun shutdown() {
-        mainHandler.post {
-            if (isReleased) return@post
-            isReleased = true
-            pendingAutoPlay = false
-            playbackSessionId++
-            tts?.stop()
-            tts?.shutdown()
+        playbackSessionId.incrementAndGet()
+        pendingAutoPlay = false
+        isReleased = true
+        runOnMain {
+            stopEngineSafely()
+            chunks = emptyList()
+            currentChunkIndex = 0
+            try {
+                tts?.shutdown()
+            } catch (_: Exception) {
+                // Ignore shutdown errors on vendor TTS engines.
+            }
             tts = null
-            _playbackState.value = SpeechPlaybackState.IDLE
+            if (_playbackState.value != SpeechPlaybackState.UNAVAILABLE) {
+                _playbackState.value = SpeechPlaybackState.IDLE
+            }
+        }
+    }
+
+    private fun stopEngineSafely() {
+        try {
+            tts?.stop()
+        } catch (_: Exception) {
+            // Ignore stop errors if engine is already dead or uninitialized.
         }
     }
 
@@ -240,7 +296,6 @@ class AndroidTtsController(context: Context) : SpeechController {
                 if (result != TextToSpeech.LANG_MISSING_DATA &&
                     result != TextToSpeech.LANG_NOT_SUPPORTED
                 ) {
-                    // Prefer an installed offline voice for the chosen language when available.
                     val matchingVoice = try {
                         engine.voices
                             ?.filter { voice ->
@@ -285,15 +340,22 @@ class AndroidTtsController(context: Context) : SpeechController {
     }
 
     private fun speakCurrentChunk() {
-        val engine = tts ?: return
+        val engine = tts ?: run {
+            _playbackState.value = SpeechPlaybackState.IDLE
+            return
+        }
         val chunk = chunks.getOrNull(currentChunkIndex) ?: run {
             currentChunkIndex = 0
             _playbackState.value = SpeechPlaybackState.IDLE
             return
         }
-        val utteranceId = "vv_${playbackSessionId}_$currentChunkIndex"
+        val utteranceId = "vv_${playbackSessionId.get()}_$currentChunkIndex"
         _playbackState.value = SpeechPlaybackState.SPEAKING
-        val result = engine.speak(chunk, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        val result = try {
+            engine.speak(chunk, TextToSpeech.QUEUE_FLUSH, null, utteranceId)
+        } catch (_: Exception) {
+            TextToSpeech.ERROR
+        }
         if (result == TextToSpeech.ERROR) {
             _playbackState.value = SpeechPlaybackState.IDLE
         }
@@ -310,7 +372,6 @@ class AndroidTtsController(context: Context) : SpeechController {
         internal fun splitIntoSentences(text: String): List<String> {
             val cleaned = cleanTextForSpeech(text)
             if (cleaned.isEmpty()) return emptyList()
-            // Split on Latin punctuation (. ! ?) AND Devanagari danda (। ॥).
             val rawParts = cleaned.split(Regex("(?<=[.!?।॥])\\s+"))
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }

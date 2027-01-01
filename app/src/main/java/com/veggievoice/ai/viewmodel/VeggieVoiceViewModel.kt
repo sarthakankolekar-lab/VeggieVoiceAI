@@ -6,6 +6,14 @@ import androidx.lifecycle.viewModelScope
 import com.veggievoice.ai.audio.LanguageUtils
 import com.veggievoice.ai.audio.SpeechController
 import com.veggievoice.ai.audio.SpeechPlaybackState
+import com.veggievoice.ai.cooking.CookingSessionStorage
+import com.veggievoice.ai.cooking.CookingStepParser
+import com.veggievoice.ai.cooking.CookingTimer
+import com.veggievoice.ai.cooking.CookingTimerEventBus
+import com.veggievoice.ai.cooking.CookingTimerStatus
+import com.veggievoice.ai.cooking.LiveVoiceCommand
+import com.veggievoice.ai.cooking.SavedCookingSession
+import com.veggievoice.ai.cooking.TimerAlarmScheduler
 import com.veggievoice.ai.data.model.Recipe
 import com.veggievoice.ai.data.model.RecipeMatch
 import com.veggievoice.ai.data.repository.ConversationMessage
@@ -19,18 +27,47 @@ import com.veggievoice.ai.data.repository.SavedRecipesRepository
 import com.veggievoice.ai.data.repository.SpeechToTextService
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.UUID
 
 enum class AssistantStatus(val label: String) {
     IDLE("Ready to listen"),
     LISTENING("Listening..."),
     PROCESSING("Processing..."),
     SPEAKING("Speaking...")
+}
+
+data class LiveCookingState(
+    val isActive: Boolean = false,
+    val isPaused: Boolean = false,
+    val isCompleted: Boolean = false,
+    val recipe: Recipe? = null,
+    val currentStepIndex: Int = 0,
+    val timers: List<CookingTimer> = emptyList(),
+    val isRecordingCommand: Boolean = false,
+    val isProcessingCommand: Boolean = false,
+    val lastTranscript: String? = null,
+    val lastAssistantReply: String? = null,
+    val statusMessage: String? = null,
+    val error: String? = null,
+    val completedAlertMessage: String? = null,
+    val exactAlarmFallbackActive: Boolean = false,
+    val notificationPermissionDenied: Boolean = false,
+    val conversation: List<ConversationMessage> = emptyList()
+) {
+    val totalSteps: Int get() = recipe?.steps?.size ?: 0
+    val currentStepText: String
+        get() = recipe?.steps?.getOrNull(currentStepIndex).orEmpty()
+    val activeTimers: List<CookingTimer>
+        get() = timers.filter { it.status == CookingTimerStatus.RUNNING || it.status == CookingTimerStatus.PAUSED }
 }
 
 data class VeggieVoiceUiState(
@@ -77,7 +114,9 @@ data class VeggieVoiceUiState(
     val currentTtsLocale: String = "en-IN",
     val ttsLanguageNotice: String? = null,
     val ttsState: SpeechPlaybackState = SpeechPlaybackState.IDLE,
-    val activeSpeechText: String? = null
+    val activeSpeechText: String? = null,
+    // Dedicated Live Cooking Mode state
+    val liveCooking: LiveCookingState = LiveCookingState()
 ) {
     val homeAssistantStatus: AssistantStatus
         get() = when {
@@ -94,6 +133,14 @@ data class VeggieVoiceUiState(
             ttsState == SpeechPlaybackState.SPEAKING -> AssistantStatus.SPEAKING
             else -> AssistantStatus.IDLE
         }
+
+    val liveCookingStatus: AssistantStatus
+        get() = when {
+            liveCooking.isRecordingCommand -> AssistantStatus.LISTENING
+            liveCooking.isProcessingCommand -> AssistantStatus.PROCESSING
+            ttsState == SpeechPlaybackState.SPEAKING -> AssistantStatus.SPEAKING
+            else -> AssistantStatus.IDLE
+        }
 }
 
 class VeggieVoiceViewModel(
@@ -104,10 +151,24 @@ class VeggieVoiceViewModel(
     private val remoteRecommendationService: RemoteRecipeRecommender? = null,
     private val dispatcher: CoroutineDispatcher = Dispatchers.Main.immediate,
     private val cookingAssistantService: CookingAssistantService? = null,
-    private val speechController: SpeechController? = null
+    private val speechController: SpeechController? = null,
+    private val alarmScheduler: TimerAlarmScheduler? = null,
+    private val sessionStorage: CookingSessionStorage? = null,
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val enableTicker: Boolean = true
 ) : ViewModel() {
 
     private val remoteRecipesById = mutableMapOf<String, Recipe>()
+    private var tickerJob: Job? = null
+    private var conversationGeneration: Long = 0L
+    private var homeSttJob: Job? = null
+    private var assistantJob: Job? = null
+    private var recipeSearchJob: Job? = null
+    private var explainJob: Job? = null
+    private var recipeSttJob: Job? = null
+    private var recipeChatJob: Job? = null
+    private var liveSttJob: Job? = null
+    private var liveChatJob: Job? = null
 
     private val _uiState = MutableStateFlow(
         VeggieVoiceUiState(
@@ -149,11 +210,40 @@ class VeggieVoiceViewModel(
                 }
             }
         }
+
+        // Listen for background AlarmManager timer completion events.
+        viewModelScope.launch(dispatcher) {
+            CookingTimerEventBus.completedEvents.collect { event ->
+                markTimerCompleted(event.timerId, event.message)
+            }
+        }
+
+        // Restore an active live cooking session if the app was recreated.
+        restoreCookingSessionIfAny()
     }
 
     override fun onCleared() {
+        tickerJob?.cancel()
+        cancelConversationJobs()
+        liveSttJob?.cancel()
+        liveChatJob?.cancel()
         speechController?.shutdown()
         super.onCleared()
+    }
+
+    private fun cancelConversationJobs() {
+        homeSttJob?.cancel()
+        homeSttJob = null
+        assistantJob?.cancel()
+        assistantJob = null
+        recipeSearchJob?.cancel()
+        recipeSearchJob = null
+        explainJob?.cancel()
+        explainJob = null
+        recipeSttJob?.cancel()
+        recipeSttJob = null
+        recipeChatJob?.cancel()
+        recipeChatJob = null
     }
 
     fun onIngredientInputChanged(value: String) {
@@ -176,6 +266,28 @@ class VeggieVoiceViewModel(
                 voiceError = null,
                 inputError = null
             )
+        }
+    }
+
+    /**
+     * Resets any active listening indicator safely when a screen is navigated away from
+     * or disposed while the microphone was recording.
+     */
+    fun onRecordingCancelled() {
+        _uiState.update { state ->
+            if (!state.isRecording && !state.isRecordingQuestion && !state.liveCooking.isRecordingCommand) {
+                state
+            } else {
+                state.copy(
+                    isRecording = false,
+                    voiceStatusMessage = if (state.isRecording) null else state.voiceStatusMessage,
+                    isRecordingQuestion = false,
+                    recipeVoiceStatus = if (state.isRecordingQuestion) null else state.recipeVoiceStatus,
+                    liveCooking = if (state.liveCooking.isRecordingCommand) {
+                        state.liveCooking.copy(isRecordingCommand = false, statusMessage = null)
+                    } else state.liveCooking
+                )
+            }
         }
     }
 
@@ -243,12 +355,15 @@ class VeggieVoiceViewModel(
             )
         }
 
-        viewModelScope.launch(dispatcher) {
+        homeSttJob?.cancel()
+        val generation = conversationGeneration
+        homeSttJob = viewModelScope.launch(dispatcher) {
             val result = try {
                 sttService.transcribeAudio(audioFile)
             } finally {
                 audioFile.delete()
             }
+            if (generation != conversationGeneration) return@launch
 
             result.fold(
                 onSuccess = { sttResult ->
@@ -337,16 +452,25 @@ class VeggieVoiceViewModel(
                 inputError = null
             )
         }
-        viewModelScope.launch(dispatcher) {
-            processAssistantTurn(cleaned, sttLanguageCode = null, onRecommendationsReady = onRecommendationsReady)
+        assistantJob?.cancel()
+        val generation = conversationGeneration
+        assistantJob = viewModelScope.launch(dispatcher) {
+            processAssistantTurn(
+                transcript = cleaned,
+                sttLanguageCode = null,
+                onRecommendationsReady = onRecommendationsReady,
+                expectedGeneration = generation
+            )
         }
     }
 
     private suspend fun processAssistantTurn(
         transcript: String,
         sttLanguageCode: String? = null,
-        onRecommendationsReady: (() -> Unit)?
+        onRecommendationsReady: (() -> Unit)?,
+        expectedGeneration: Long = conversationGeneration
     ) {
+        if (expectedGeneration != conversationGeneration) return
         val snapshot = _uiState.value
         val preDetected = LanguageUtils.detectLanguage(
             text = transcript,
@@ -378,6 +502,7 @@ class VeggieVoiceViewModel(
             currentLanguage = snapshot.currentLanguage,
             sttLanguageCode = sttLanguageCode
         )
+        if (expectedGeneration != conversationGeneration) return
 
         val turn = remoteTurnResult?.getOrNull()
         if (turn != null) {
@@ -541,6 +666,9 @@ class VeggieVoiceViewModel(
     }
 
     fun startNewConversation() {
+        // Invalidate all in-flight STT, Gemini, and search requests so stale responses cannot overwrite the new chat.
+        conversationGeneration++
+        cancelConversationJobs()
         speechController?.stop()
         speechController?.setLanguage("en-IN")
         _uiState.update { state ->
@@ -550,9 +678,26 @@ class VeggieVoiceViewModel(
                 excludedIngredients = emptyList(),
                 preferences = emptyList(),
                 selectedCookingTime = 30,
+                lastSearchedIngredients = emptyList(),
+                lastSearchedTime = 30,
+                selectedRecipe = null,
                 lastTranscript = null,
                 assistantReply = null,
                 conversationHistory = emptyList(),
+                isRecording = false,
+                isTranscribing = false,
+                isUnderstandingRequest = false,
+                isSearchingRecipes = false,
+                isRecordingQuestion = false,
+                isTranscribingQuestion = false,
+                lastRecipeQuestion = null,
+                currentRecipeExplanation = null,
+                isExplainingRecipe = false,
+                isAnsweringFollowUp = false,
+                recipeConversation = emptyList(),
+                currentStepIndex = 0,
+                recipeVoiceError = null,
+                recipeVoiceStatus = null,
                 currentLanguage = "en",
                 currentLanguageName = "English",
                 currentTtsLocale = "en-IN",
@@ -563,6 +708,7 @@ class VeggieVoiceViewModel(
                 searchResults = emptyList(),
                 isUsingLocalFallback = false,
                 fallbackMessage = null
+                // Intentionally preserves savedRecipeIds, savedRecipes, popularRecipes, and active liveCooking timers!
             )
         }
     }
@@ -712,8 +858,11 @@ class VeggieVoiceViewModel(
             )
         }
 
-        viewModelScope.launch(dispatcher) {
+        recipeSearchJob?.cancel()
+        val generation = conversationGeneration
+        recipeSearchJob = viewModelScope.launch(dispatcher) {
             val remoteResult = remote.recommendRecipes(ingredients, timeLimit)
+            if (generation != conversationGeneration) return@launch
             val remoteMatches = remoteResult.getOrNull().orEmpty()
 
             if (remoteResult.isSuccess && remoteMatches.isNotEmpty()) {
@@ -753,6 +902,12 @@ class VeggieVoiceViewModel(
         val recipe = remoteRecipesById[recipeId] ?: recipeRepository.getRecipeById(recipeId)
         val previousId = _uiState.value.selectedRecipe?.id
         if (recipe?.id != previousId) {
+            explainJob?.cancel()
+            explainJob = null
+            recipeSttJob?.cancel()
+            recipeSttJob = null
+            recipeChatJob?.cancel()
+            recipeChatJob = null
             speechController?.stop()
             _uiState.update {
                 it.copy(
@@ -792,13 +947,17 @@ class VeggieVoiceViewModel(
             )
         }
 
-        viewModelScope.launch(dispatcher) {
+        explainJob?.cancel()
+        val generation = conversationGeneration
+        val targetRecipeId = recipe.id
+        explainJob = viewModelScope.launch(dispatcher) {
             val result = cookingAssistantService?.explainRecipe(
                 recipe = recipe,
                 userIngredients = _uiState.value.ingredients,
                 conversationHistory = _uiState.value.recipeConversation,
                 language = activeLang
             )
+            if (generation != conversationGeneration || _uiState.value.selectedRecipe?.id != targetRecipeId) return@launch
 
             val explainPayload = result?.getOrNull()
             val explanation = explainPayload?.explanation
@@ -882,12 +1041,16 @@ class VeggieVoiceViewModel(
             )
         }
 
-        viewModelScope.launch(dispatcher) {
+        recipeSttJob?.cancel()
+        val generation = conversationGeneration
+        val targetRecipeId = _uiState.value.selectedRecipe?.id
+        recipeSttJob = viewModelScope.launch(dispatcher) {
             val result = try {
                 sttService.transcribeAudio(audioFile)
             } finally {
                 audioFile.delete()
             }
+            if (generation != conversationGeneration || _uiState.value.selectedRecipe?.id != targetRecipeId) return@launch
 
             result.fold(
                 onSuccess = { sttResult ->
@@ -951,15 +1114,21 @@ class VeggieVoiceViewModel(
                 recipeVoiceError = null
             )
         }
-        viewModelScope.launch(dispatcher) {
-            processRecipeQuestion(cleaned, sttLanguageCode = null)
+        recipeChatJob?.cancel()
+        val generation = conversationGeneration
+        val targetRecipeId = _uiState.value.selectedRecipe?.id
+        recipeChatJob = viewModelScope.launch(dispatcher) {
+            processRecipeQuestion(cleaned, sttLanguageCode = null, expectedGeneration = generation, expectedRecipeId = targetRecipeId)
         }
     }
 
     private suspend fun processRecipeQuestion(
         question: String,
-        sttLanguageCode: String? = null
+        sttLanguageCode: String? = null,
+        expectedGeneration: Long = conversationGeneration,
+        expectedRecipeId: String? = _uiState.value.selectedRecipe?.id
     ) {
+        if (expectedGeneration != conversationGeneration) return
         val stateBefore = _uiState.value
         val recipe = stateBefore.selectedRecipe ?: return
         val preDetected = LanguageUtils.detectLanguage(
@@ -990,6 +1159,7 @@ class VeggieVoiceViewModel(
             language = stateBefore.currentLanguage,
             sttLanguageCode = sttLanguageCode
         )
+        if (expectedGeneration != conversationGeneration || _uiState.value.selectedRecipe?.id != expectedRecipeId) return
 
         val chatResult = remoteResult?.getOrNull()
             ?: LocalCookingAssistantFallback.answerQuestionLocally(
@@ -1063,6 +1233,795 @@ class VeggieVoiceViewModel(
         return result
     }
 
+    // -------------------------------------------------------------------------
+    // LIVE COOKING MODE: Step-by-step voice guidance, automatic timers & alarms
+    // -------------------------------------------------------------------------
+
+    fun startLiveCooking(recipeOverride: Recipe? = null) {
+        val recipe = recipeOverride ?: _uiState.value.selectedRecipe ?: return
+        val currentLive = _uiState.value.liveCooking
+        // If resuming the same active recipe, preserve its progress and active timers.
+        if (currentLive.isActive && currentLive.recipe?.id == recipe.id && !currentLive.isCompleted) {
+            reconcileActiveTimers()
+            ensureTickerRunning()
+            return
+        }
+
+        // Cancel any previous session's alarms before starting a fresh one.
+        alarmScheduler?.cancelAll(currentLive.timers.map { it.id })
+        tickerJob?.cancel()
+        speechController?.stop()
+
+        val exactFallback = alarmScheduler?.let { !it.canScheduleExactAlarms() } ?: false
+        val firstStep = recipe.steps.firstOrNull().orEmpty()
+        val lang = _uiState.value.currentLanguage
+
+        val initialState = LiveCookingState(
+            isActive = true,
+            isPaused = false,
+            isCompleted = false,
+            recipe = recipe,
+            currentStepIndex = 0,
+            timers = emptyList(),
+            exactAlarmFallbackActive = exactFallback,
+            lastAssistantReply = null,
+            conversation = emptyList()
+        )
+        _uiState.update { it.copy(selectedRecipe = recipe, liveCooking = initialState) }
+
+        val startedMsg = announceStepAndAutoStartTimer(stepIndex = 0, includeIntro = true, langCode = lang)
+        persistCookingSession()
+        ensureTickerRunning()
+        _uiState.update { state ->
+            state.copy(
+                liveCooking = state.liveCooking.copy(
+                    lastAssistantReply = startedMsg,
+                    conversation = (state.liveCooking.conversation + ConversationMessage("assistant", startedMsg)).takeLast(20)
+                )
+            )
+        }
+    }
+
+    fun nextCookingStep() {
+        val live = _uiState.value.liveCooking
+        val recipe = live.recipe ?: return
+        if (!live.isActive) return
+
+        val lang = _uiState.value.currentLanguage
+        if (live.currentStepIndex + 1 >= recipe.steps.size) {
+            val doneMsg = when (lang) {
+                "hi" -> "बढ़िया! आपने ${recipe.name} के सभी कदम पूरे कर लिए हैं। आपका खाना तैयार है!"
+                "mr" -> "छान! तुम्ही ${recipe.name} च्या सर्व पायऱ्या पूर्ण केल्या आहेत. तुमचे जेवण तयार आहे!"
+                else -> "Congratulations! You've completed all steps for ${recipe.name}. Enjoy your meal!"
+            }
+            _uiState.update { state ->
+                state.copy(
+                    liveCooking = state.liveCooking.copy(
+                        isCompleted = true,
+                        isPaused = false,
+                        lastAssistantReply = doneMsg,
+                        statusMessage = null
+                    )
+                )
+            }
+            speechController?.speak(doneMsg, _uiState.value.currentTtsLocale)
+            persistCookingSession()
+            return
+        }
+
+        val nextIdx = live.currentStepIndex + 1
+        _uiState.update { state ->
+            state.copy(
+                currentStepIndex = nextIdx,
+                liveCooking = state.liveCooking.copy(
+                    currentStepIndex = nextIdx,
+                    isPaused = false,
+                    isCompleted = false,
+                    completedAlertMessage = null
+                )
+            )
+        }
+        val spoken = announceStepAndAutoStartTimer(stepIndex = nextIdx, includeIntro = false, langCode = lang)
+        appendLiveAssistantReply(spoken)
+        persistCookingSession()
+        ensureTickerRunning()
+    }
+
+    fun previousCookingStep() {
+        val live = _uiState.value.liveCooking
+        if (!live.isActive || live.recipe == null) return
+        val prevIdx = (live.currentStepIndex - 1).coerceAtLeast(0)
+        _uiState.update { state ->
+            state.copy(
+                currentStepIndex = prevIdx,
+                liveCooking = state.liveCooking.copy(
+                    currentStepIndex = prevIdx,
+                    isCompleted = false,
+                    isPaused = false
+                )
+            )
+        }
+        val lang = _uiState.value.currentLanguage
+        val stepText = live.recipe.steps.getOrNull(prevIdx).orEmpty()
+        val msg = when (lang) {
+            "hi" -> "कदम ${prevIdx + 1}: $stepText"
+            "mr" -> "पायरी ${prevIdx + 1}: $stepText"
+            else -> "Step ${prevIdx + 1}: $stepText"
+        }
+        appendLiveAssistantReply(msg)
+        speechController?.speak(msg, _uiState.value.currentTtsLocale)
+        persistCookingSession()
+    }
+
+    fun repeatCookingStep() {
+        val live = _uiState.value.liveCooking
+        val recipe = live.recipe ?: return
+        if (!live.isActive) return
+        val idx = live.currentStepIndex.coerceIn(0, (recipe.steps.size - 1).coerceAtLeast(0))
+        val stepText = recipe.steps.getOrNull(idx).orEmpty()
+        val lang = _uiState.value.currentLanguage
+        val msg = when (lang) {
+            "hi" -> "कदम ${idx + 1}: $stepText"
+            "mr" -> "पायरी ${idx + 1}: $stepText"
+            else -> "Step ${idx + 1}: $stepText"
+        }
+        // NOTE: Do NOT call auto-start timer on repeat to guarantee zero duplicate timers.
+        appendLiveAssistantReply(msg)
+        speechController?.speak(msg, _uiState.value.currentTtsLocale)
+    }
+
+    fun pauseCooking() {
+        val live = _uiState.value.liveCooking
+        if (!live.isActive || live.isPaused) return
+        speechController?.pause()
+        val now = clockMs()
+        val pausedTimers = live.timers.map { timer ->
+            if (timer.status == CookingTimerStatus.RUNNING) {
+                alarmScheduler?.cancelTimer(timer.id)
+                val rem = ((timer.endTimeEpochMs - now + 999L) / 1000L).toInt().coerceAtLeast(0)
+                timer.copy(status = CookingTimerStatus.PAUSED, remainingSeconds = rem)
+            } else timer
+        }
+        tickerJob?.cancel()
+        val lang = _uiState.value.currentLanguage
+        val msg = when (lang) {
+            "hi" -> "कुकिंग रोक दी गई है। जारी रखने के लिए बोलें या रिज्यूम दबाएं।"
+            "mr" -> "स्वयंपाक थांबवला आहे. पुन्हा सुरू करण्यासाठी बोला किंवा सुरू करा दाबा."
+            else -> "Cooking paused. Say continue cooking or tap Resume when you're ready."
+        }
+        _uiState.update { state ->
+            state.copy(
+                liveCooking = state.liveCooking.copy(
+                    isPaused = true,
+                    timers = pausedTimers,
+                    lastAssistantReply = msg
+                )
+            )
+        }
+        persistCookingSession()
+    }
+
+    fun resumeCooking() {
+        val live = _uiState.value.liveCooking
+        if (!live.isActive) return
+        val now = clockMs()
+        val recipeName = live.recipe?.name ?: "VeggieVoice AI"
+        var usedFallback = live.exactAlarmFallbackActive
+        val resumedTimers = live.timers.map { timer ->
+            if (timer.status == CookingTimerStatus.PAUSED && timer.remainingSeconds > 0) {
+                val updated = timer.copy(
+                    status = CookingTimerStatus.RUNNING,
+                    endTimeEpochMs = now + timer.remainingSeconds * 1000L
+                )
+                val sched = alarmScheduler?.scheduleTimer(updated, recipeName)
+                if (sched?.usedExactFallback == true) usedFallback = true
+                updated
+            } else timer
+        }
+        _uiState.update { state ->
+            state.copy(
+                liveCooking = state.liveCooking.copy(
+                    isPaused = false,
+                    timers = resumedTimers,
+                    exactAlarmFallbackActive = usedFallback
+                )
+            )
+        }
+        persistCookingSession()
+        ensureTickerRunning()
+        repeatCookingStep()
+    }
+
+    fun stopCooking() {
+        val live = _uiState.value.liveCooking
+        tickerJob?.cancel()
+        speechController?.stop()
+        alarmScheduler?.cancelAll(live.timers.map { it.id })
+        sessionStorage?.clear()
+        _uiState.update { state ->
+            state.copy(liveCooking = LiveCookingState())
+        }
+    }
+
+    fun startManualTimer(durationSeconds: Int, label: String = "Manual timer"): CookingTimer? {
+        if (durationSeconds < 5) return null
+        val live = _uiState.value.liveCooking
+        val recipe = live.recipe ?: return null
+        val lang = _uiState.value.currentLanguage
+        val now = clockMs()
+        val nextStepText = recipe.steps.getOrNull(live.currentStepIndex + 1)
+        val completionMsg = CookingStepParser.buildCompletionMessage(
+            label = label,
+            totalSeconds = durationSeconds,
+            nextStepText = nextStepText,
+            languageCode = lang
+        )
+        val timer = CookingTimer(
+            id = "manual_${UUID.randomUUID().toString().take(8)}",
+            label = label,
+            stepIndex = live.currentStepIndex,
+            totalSeconds = durationSeconds,
+            remainingSeconds = durationSeconds,
+            endTimeEpochMs = now + durationSeconds * 1000L,
+            status = CookingTimerStatus.RUNNING,
+            completionMessage = completionMsg,
+            isAutoStarted = false
+        )
+        val sched = alarmScheduler?.scheduleTimer(timer, recipe.name)
+        _uiState.update { state ->
+            state.copy(
+                liveCooking = state.liveCooking.copy(
+                    timers = state.liveCooking.timers + timer,
+                    exactAlarmFallbackActive = state.liveCooking.exactAlarmFallbackActive || (sched?.usedExactFallback == true)
+                )
+            )
+        }
+        persistCookingSession()
+        ensureTickerRunning()
+        return timer
+    }
+
+    fun pauseTimer(timerId: String) {
+        val now = clockMs()
+        var changed = false
+        val updated = _uiState.value.liveCooking.timers.map { timer ->
+            if (timer.id == timerId && timer.status == CookingTimerStatus.RUNNING) {
+                changed = true
+                alarmScheduler?.cancelTimer(timer.id)
+                val rem = ((timer.endTimeEpochMs - now + 999L) / 1000L).toInt().coerceAtLeast(0)
+                timer.copy(status = CookingTimerStatus.PAUSED, remainingSeconds = rem)
+            } else timer
+        }
+        if (changed) {
+            _uiState.update { it.copy(liveCooking = it.liveCooking.copy(timers = updated)) }
+            persistCookingSession()
+        }
+    }
+
+    fun resumeTimer(timerId: String) {
+        val recipeName = _uiState.value.liveCooking.recipe?.name ?: "VeggieVoice AI"
+        val now = clockMs()
+        var usedFallback = _uiState.value.liveCooking.exactAlarmFallbackActive
+        var changed = false
+        val updated = _uiState.value.liveCooking.timers.map { timer ->
+            if (timer.id == timerId && timer.status == CookingTimerStatus.PAUSED && timer.remainingSeconds > 0) {
+                changed = true
+                val resumed = timer.copy(
+                    status = CookingTimerStatus.RUNNING,
+                    endTimeEpochMs = now + timer.remainingSeconds * 1000L
+                )
+                val sched = alarmScheduler?.scheduleTimer(resumed, recipeName)
+                if (sched?.usedExactFallback == true) usedFallback = true
+                resumed
+            } else timer
+        }
+        if (changed) {
+            _uiState.update {
+                it.copy(
+                    liveCooking = it.liveCooking.copy(
+                        timers = updated,
+                        exactAlarmFallbackActive = usedFallback
+                    )
+                )
+            }
+            persistCookingSession()
+            ensureTickerRunning()
+        }
+    }
+
+    fun resetTimer(timerId: String) {
+        val recipeName = _uiState.value.liveCooking.recipe?.name ?: "VeggieVoice AI"
+        val now = clockMs()
+        var changed = false
+        val updated = _uiState.value.liveCooking.timers.map { timer ->
+            if (timer.id == timerId) {
+                changed = true
+                alarmScheduler?.cancelTimer(timer.id)
+                val reset = timer.copy(
+                    status = CookingTimerStatus.RUNNING,
+                    remainingSeconds = timer.totalSeconds,
+                    endTimeEpochMs = now + timer.totalSeconds * 1000L
+                )
+                alarmScheduler?.scheduleTimer(reset, recipeName)
+                reset
+            } else timer
+        }
+        if (changed) {
+            _uiState.update {
+                it.copy(
+                    liveCooking = it.liveCooking.copy(
+                        timers = updated,
+                        completedAlertMessage = null
+                    )
+                )
+            }
+            persistCookingSession()
+            ensureTickerRunning()
+        }
+    }
+
+    fun cancelTimer(timerId: String) {
+        alarmScheduler?.cancelTimer(timerId)
+        _uiState.update { state ->
+            state.copy(
+                liveCooking = state.liveCooking.copy(
+                    timers = state.liveCooking.timers.filterNot { it.id == timerId }
+                )
+            )
+        }
+        persistCookingSession()
+    }
+
+    fun dismissTimerAlert() {
+        _uiState.update { it.copy(liveCooking = it.liveCooking.copy(completedAlertMessage = null)) }
+    }
+
+    fun onNotificationPermissionDenied() {
+        _uiState.update {
+            it.copy(liveCooking = it.liveCooking.copy(notificationPermissionDenied = true))
+        }
+    }
+
+    fun onNotificationPermissionGranted() {
+        _uiState.update {
+            it.copy(liveCooking = it.liveCooking.copy(notificationPermissionDenied = false))
+        }
+    }
+
+    fun onLiveRecordingStarted() {
+        speechController?.stop()
+        _uiState.update { state ->
+            state.copy(
+                liveCooking = state.liveCooking.copy(
+                    isRecordingCommand = true,
+                    isProcessingCommand = false,
+                    statusMessage = "Listening... Say 'Done', 'Repeat', 'Set timer', or ask a question.",
+                    error = null
+                )
+            )
+        }
+    }
+
+    fun onLiveRecordingError(message: String) {
+        _uiState.update { state ->
+            state.copy(
+                liveCooking = state.liveCooking.copy(
+                    isRecordingCommand = false,
+                    isProcessingCommand = false,
+                    statusMessage = null,
+                    error = message
+                )
+            )
+        }
+    }
+
+    fun transcribeLiveCookingCommand(audioFile: File?) {
+        if (audioFile == null || !audioFile.exists() || audioFile.length() == 0L) {
+            _uiState.update { state ->
+                state.copy(
+                    liveCooking = state.liveCooking.copy(
+                        isRecordingCommand = false,
+                        isProcessingCommand = false,
+                        statusMessage = null,
+                        error = "No speech captured. Please tap the mic and try again."
+                    )
+                )
+            }
+            return
+        }
+
+        val sttService = speechToTextService
+        if (sttService == null) {
+            audioFile.delete()
+            _uiState.update { state ->
+                state.copy(
+                    liveCooking = state.liveCooking.copy(
+                        isRecordingCommand = false,
+                        isProcessingCommand = false,
+                        error = "Speech-to-text service is not configured."
+                    )
+                )
+            }
+            return
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                liveCooking = state.liveCooking.copy(
+                    isRecordingCommand = false,
+                    isProcessingCommand = true,
+                    statusMessage = "Transcribing command...",
+                    error = null
+                )
+            )
+        }
+
+        viewModelScope.launch(dispatcher) {
+            val result = try {
+                sttService.transcribeAudio(audioFile)
+            } finally {
+                audioFile.delete()
+            }
+
+            result.fold(
+                onSuccess = { sttResult ->
+                    val transcript = sttResult.transcript.trim()
+                    if (transcript.isEmpty()) {
+                        _uiState.update { state ->
+                            state.copy(
+                                liveCooking = state.liveCooking.copy(
+                                    isProcessingCommand = false,
+                                    statusMessage = null,
+                                    error = "I didn't catch that. Please try speaking again."
+                                )
+                            )
+                        }
+                        return@fold
+                    }
+                    handleLiveVoiceCommand(transcript, sttResult.detectedLanguageCode)
+                },
+                onFailure = { err ->
+                    _uiState.update { state ->
+                        state.copy(
+                            liveCooking = state.liveCooking.copy(
+                                isProcessingCommand = false,
+                                statusMessage = null,
+                                error = err.message ?: "Could not transcribe voice command."
+                            )
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun handleLiveVoiceCommand(
+        transcript: String,
+        sttLanguageCode: String? = null
+    ) {
+        val cleaned = transcript.trim()
+        if (cleaned.isEmpty()) return
+
+        val detected = LanguageUtils.detectLanguage(
+            text = cleaned,
+            sttLanguageCode = sttLanguageCode,
+            fallbackLanguage = _uiState.value.currentLanguage
+        )
+        _uiState.update { state ->
+            state.copy(
+                currentLanguage = detected.code,
+                currentLanguageName = detected.displayName,
+                currentTtsLocale = detected.ttsLocaleTag,
+                liveCooking = state.liveCooking.copy(
+                    lastTranscript = cleaned,
+                    isProcessingCommand = false,
+                    statusMessage = null,
+                    error = null,
+                    conversation = (state.liveCooking.conversation + ConversationMessage("user", cleaned)).takeLast(20)
+                )
+            )
+        }
+
+        when (val cmd = CookingStepParser.parseVoiceCommand(cleaned)) {
+            is LiveVoiceCommand.Done -> nextCookingStep()
+            is LiveVoiceCommand.PreviousStep -> previousCookingStep()
+            is LiveVoiceCommand.Repeat -> repeatCookingStep()
+            is LiveVoiceCommand.PauseCooking -> pauseCooking()
+            is LiveVoiceCommand.ResumeCooking -> resumeCooking()
+            is LiveVoiceCommand.StopCooking -> stopCooking()
+            is LiveVoiceCommand.SetTimer -> {
+                val created = startManualTimer(cmd.durationSeconds, cmd.label)
+                if (created != null) {
+                    val dur = CookingStepParser.formatDurationSpeech(cmd.durationSeconds, detected.code)
+                    val reply = when (detected.code) {
+                        "hi" -> "आपका $dur का टाइमर शुरू हो गया है।"
+                        "mr" -> "तुमचा $dur चा टायमर सुरू झाला आहे."
+                        else -> "Your $dur timer has started."
+                    }
+                    appendLiveAssistantReply(reply)
+                    speechController?.speak(reply, detected.ttsLocaleTag)
+                }
+            }
+            is LiveVoiceCommand.TimeRemaining -> {
+                reconcileActiveTimers()
+                val reply = CookingStepParser.formatRemainingSpeech(_uiState.value.liveCooking.timers, detected.code)
+                appendLiveAssistantReply(reply)
+                speechController?.speak(reply, detected.ttsLocaleTag)
+            }
+            is LiveVoiceCommand.Question -> {
+                viewModelScope.launch(dispatcher) {
+                    answerLiveCookingQuestion(cmd.text, detected.code, detected.ttsLocaleTag, sttLanguageCode)
+                }
+            }
+        }
+    }
+
+    private suspend fun answerLiveCookingQuestion(
+        question: String,
+        langCode: String,
+        ttsLocale: String,
+        sttLanguageCode: String?
+    ) {
+        val stateBefore = _uiState.value
+        val live = stateBefore.liveCooking
+        val recipe = live.recipe ?: return
+
+        _uiState.update {
+            it.copy(
+                liveCooking = it.liveCooking.copy(
+                    isProcessingCommand = true,
+                    statusMessage = "Thinking..."
+                )
+            )
+        }
+
+        val activeTimersContext = if (live.activeTimers.isNotEmpty()) {
+            val summary = live.activeTimers.joinToString(", ") { "${it.label}: ${it.formattedRemaining} left (${it.status})" }
+            listOf(ConversationMessage("user", "[Context: currently on Step ${live.currentStepIndex + 1}; active timers: $summary]"))
+        } else {
+            listOf(ConversationMessage("user", "[Context: currently on Step ${live.currentStepIndex + 1}; no active timers]"))
+        }
+
+        val remoteResult = cookingAssistantService?.answerRecipeQuestion(
+            question = question,
+            recipe = recipe,
+            userIngredients = stateBefore.ingredients,
+            currentStepIndex = live.currentStepIndex,
+            conversationHistory = activeTimersContext + live.conversation,
+            language = langCode,
+            sttLanguageCode = sttLanguageCode
+        )
+
+        val chatResult = remoteResult?.getOrNull()
+            ?: LocalCookingAssistantFallback.answerQuestionLocally(
+                question = question,
+                recipe = recipe,
+                currentStepIndex = live.currentStepIndex
+            )
+
+        val resolvedInfo = LanguageUtils.infoFor(chatResult.detectedLanguage ?: langCode)
+        val resolvedLocale = chatResult.ttsLocale ?: resolvedInfo.ttsLocaleTag
+
+        _uiState.update { state ->
+            state.copy(
+                currentLanguage = resolvedInfo.code,
+                currentLanguageName = chatResult.languageName ?: resolvedInfo.displayName,
+                currentTtsLocale = resolvedLocale,
+                liveCooking = state.liveCooking.copy(
+                    isProcessingCommand = false,
+                    statusMessage = null,
+                    lastAssistantReply = chatResult.answer,
+                    conversation = (state.liveCooking.conversation + ConversationMessage("assistant", chatResult.answer)).takeLast(20)
+                )
+            )
+        }
+        speechController?.speak(chatResult.answer, resolvedLocale)
+    }
+
+    /**
+     * Recomputes remaining time of all RUNNING timers from wall-clock deadlines.
+     * Safe to call on app resume / screen rotation; never sends ticks to Gemini.
+     */
+    fun reconcileActiveTimers() {
+        val live = _uiState.value.liveCooking
+        if (!live.isActive || live.timers.isEmpty()) return
+        val now = clockMs()
+        val newlyCompleted = mutableListOf<CookingTimer>()
+
+        val updatedTimers = live.timers.map { timer ->
+            if (timer.status == CookingTimerStatus.RUNNING) {
+                val rem = ((timer.endTimeEpochMs - now + 999L) / 1000L).toInt()
+                if (rem <= 0) {
+                    val finished = timer.copy(remainingSeconds = 0, status = CookingTimerStatus.COMPLETED)
+                    newlyCompleted.add(finished)
+                    finished
+                } else {
+                    timer.copy(remainingSeconds = rem)
+                }
+            } else timer
+        }
+
+        _uiState.update { state ->
+            state.copy(liveCooking = state.liveCooking.copy(timers = updatedTimers))
+        }
+
+        if (newlyCompleted.isNotEmpty()) {
+            newlyCompleted.forEach { finished ->
+                handleTimerCompletionAlert(finished.completionMessage)
+            }
+            persistCookingSession()
+        }
+    }
+
+    private fun announceStepAndAutoStartTimer(
+        stepIndex: Int,
+        includeIntro: Boolean,
+        langCode: String
+    ): String {
+        val live = _uiState.value.liveCooking
+        val recipe = live.recipe ?: return ""
+        val stepText = recipe.steps.getOrNull(stepIndex).orEmpty()
+        val parsedTimer = CookingStepParser.extractDuration(stepText)
+        var timerAnnouncement = ""
+
+        if (parsedTimer != null) {
+            val autoId = CookingStepParser.autoTimerId(stepIndex, parsedTimer.durationSeconds)
+            val alreadyExists = live.timers.any { it.id == autoId }
+            if (!alreadyExists) {
+                val now = clockMs()
+                val nextStepText = recipe.steps.getOrNull(stepIndex + 1)
+                val completionMsg = CookingStepParser.buildCompletionMessage(
+                    label = parsedTimer.label,
+                    totalSeconds = parsedTimer.durationSeconds,
+                    nextStepText = nextStepText,
+                    languageCode = langCode
+                )
+                val timer = CookingTimer(
+                    id = autoId,
+                    label = parsedTimer.label,
+                    stepIndex = stepIndex,
+                    totalSeconds = parsedTimer.durationSeconds,
+                    remainingSeconds = parsedTimer.durationSeconds,
+                    endTimeEpochMs = now + parsedTimer.durationSeconds * 1000L,
+                    status = CookingTimerStatus.RUNNING,
+                    completionMessage = completionMsg,
+                    isAutoStarted = true
+                )
+                val sched = alarmScheduler?.scheduleTimer(timer, recipe.name)
+                _uiState.update { state ->
+                    state.copy(
+                        liveCooking = state.liveCooking.copy(
+                            timers = state.liveCooking.timers + timer,
+                            exactAlarmFallbackActive = state.liveCooking.exactAlarmFallbackActive || (sched?.usedExactFallback == true)
+                        )
+                    )
+                }
+                val durSpeech = CookingStepParser.formatDurationSpeech(parsedTimer.durationSeconds, langCode)
+                timerAnnouncement = when (langCode) {
+                    "hi" -> " ${parsedTimer.label} के लिए $durSpeech का टाइमर शुरू किया जा रहा है।"
+                    "mr" -> " ${parsedTimer.label} साठी $durSpeech चा टायमर सुरू केला आहे."
+                    else -> " Starting a $durSpeech timer for ${parsedTimer.label.lowercase()}."
+                }
+            }
+        }
+
+        val message = when (langCode) {
+            "hi" -> {
+                val prefix = if (includeIntro) "चलिए ${recipe.name} बनाते हैं। कदम 1: " else "कदम ${stepIndex + 1}: "
+                "$prefix$stepText$timerAnnouncement"
+            }
+            "mr" -> {
+                val prefix = if (includeIntro) "चला ${recipe.name} बनवूया. पायरी 1: " else "पायरी ${stepIndex + 1}: "
+                "$prefix$stepText$timerAnnouncement"
+            }
+            else -> {
+                val prefix = if (includeIntro) "Let's cook ${recipe.name}. Step 1: " else "Great! Step ${stepIndex + 1}: "
+                "$prefix$stepText$timerAnnouncement"
+            }
+        }
+
+        speechController?.speak(message, _uiState.value.currentTtsLocale)
+        return message
+    }
+
+    private fun markTimerCompleted(timerId: String, message: String) {
+        val live = _uiState.value.liveCooking
+        val target = live.timers.firstOrNull { it.id == timerId } ?: return
+        if (target.status == CookingTimerStatus.COMPLETED) return
+
+        val updated = live.timers.map { timer ->
+            if (timer.id == timerId) timer.copy(remainingSeconds = 0, status = CookingTimerStatus.COMPLETED)
+            else timer
+        }
+        _uiState.update { state ->
+            state.copy(liveCooking = state.liveCooking.copy(timers = updated))
+        }
+        handleTimerCompletionAlert(message.ifBlank { target.completionMessage })
+        persistCookingSession()
+    }
+
+    private fun handleTimerCompletionAlert(message: String) {
+        _uiState.update { state ->
+            state.copy(
+                liveCooking = state.liveCooking.copy(
+                    completedAlertMessage = message,
+                    lastAssistantReply = message,
+                    conversation = (state.liveCooking.conversation + ConversationMessage("assistant", message)).takeLast(20)
+                )
+            )
+        }
+        speechController?.speak(message, _uiState.value.currentTtsLocale)
+    }
+
+    private fun appendLiveAssistantReply(text: String) {
+        _uiState.update { state ->
+            state.copy(
+                liveCooking = state.liveCooking.copy(
+                    lastAssistantReply = text,
+                    conversation = (state.liveCooking.conversation + ConversationMessage("assistant", text)).takeLast(20)
+                )
+            )
+        }
+    }
+
+    private fun ensureTickerRunning() {
+        if (!enableTicker) return
+        if (tickerJob?.isActive == true) return
+        tickerJob = viewModelScope.launch(dispatcher) {
+            while (isActive) {
+                delay(1_000L)
+                val live = _uiState.value.liveCooking
+                if (!live.isActive || live.timers.none { it.status == CookingTimerStatus.RUNNING }) {
+                    break
+                }
+                reconcileActiveTimers()
+            }
+            tickerJob = null
+        }
+    }
+
+    private fun persistCookingSession() {
+        val live = _uiState.value.liveCooking
+        val recipeId = live.recipe?.id ?: return
+        if (!live.isActive) {
+            sessionStorage?.clear()
+            return
+        }
+        sessionStorage?.save(
+            SavedCookingSession(
+                recipeId = recipeId,
+                currentStepIndex = live.currentStepIndex,
+                isPaused = live.isPaused,
+                timers = live.timers
+            )
+        )
+    }
+
+    private fun restoreCookingSessionIfAny() {
+        val saved = sessionStorage?.load() ?: return
+        val recipe = remoteRecipesById[saved.recipeId] ?: recipeRepository.getRecipeById(saved.recipeId) ?: return
+        val safeIdx = saved.currentStepIndex.coerceIn(0, (recipe.steps.size - 1).coerceAtLeast(0))
+        val exactFallback = alarmScheduler?.let { !it.canScheduleExactAlarms() } ?: false
+
+        _uiState.update { state ->
+            state.copy(
+                selectedRecipe = recipe,
+                liveCooking = LiveCookingState(
+                    isActive = true,
+                    isPaused = saved.isPaused,
+                    recipe = recipe,
+                    currentStepIndex = safeIdx,
+                    timers = saved.timers,
+                    exactAlarmFallbackActive = exactFallback
+                )
+            )
+        }
+        reconcileActiveTimers()
+        if (!saved.isPaused && _uiState.value.liveCooking.timers.any { it.status == CookingTimerStatus.RUNNING }) {
+            ensureTickerRunning()
+        }
+    }
+
     class Factory(
         private val recipeRepository: RecipeRepository,
         private val recommendationService: RecipeRecommendationService,
@@ -1070,7 +2029,9 @@ class VeggieVoiceViewModel(
         private val speechToTextService: SpeechToTextService? = null,
         private val remoteRecommendationService: RemoteRecipeRecommender? = null,
         private val cookingAssistantService: CookingAssistantService? = null,
-        private val speechController: SpeechController? = null
+        private val speechController: SpeechController? = null,
+        private val alarmScheduler: TimerAlarmScheduler? = null,
+        private val sessionStorage: CookingSessionStorage? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1081,7 +2042,9 @@ class VeggieVoiceViewModel(
                 speechToTextService = speechToTextService,
                 remoteRecommendationService = remoteRecommendationService,
                 cookingAssistantService = cookingAssistantService,
-                speechController = speechController
+                speechController = speechController,
+                alarmScheduler = alarmScheduler,
+                sessionStorage = sessionStorage
             ) as T
         }
     }

@@ -1,6 +1,8 @@
 package com.veggievoice.ai.navigation
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Badge
@@ -19,7 +21,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import com.veggievoice.ai.R
+import com.veggievoice.ai.audio.SpeechPlaybackState
+import com.veggievoice.ai.ui.components.GlobalStopSpeakingBar
 import com.veggievoice.ai.ui.screens.HomeScreen
+import com.veggievoice.ai.ui.screens.LiveCookingScreen
 import com.veggievoice.ai.ui.screens.RecipeDetailsScreen
 import com.veggievoice.ai.ui.screens.RecipeResultsScreen
 import com.veggievoice.ai.ui.screens.SavedRecipesScreen
@@ -56,15 +61,23 @@ fun VeggieVoiceApp(
     }
 
     val showBottomBar = currentScreen is AppScreen.Home || currentScreen is AppScreen.Saved
+    val isSpeaking = uiState.ttsState == SpeechPlaybackState.SPEAKING
 
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
-            if (showBottomBar) {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface
-                ) {
+            Column {
+                AnimatedVisibility(visible = isSpeaking) {
+                    GlobalStopSpeakingBar(
+                        onStopSpeaking = viewModel::stopSpeech,
+                        hasBottomNavBar = showBottomBar
+                    )
+                }
+                if (showBottomBar) {
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    ) {
                     NavigationBarItem(
                         selected = currentScreen is AppScreen.Home,
                         onClick = { switchTab(AppScreen.Home) },
@@ -106,6 +119,7 @@ fun VeggieVoiceApp(
                     )
                 }
             }
+            }
         }
     ) { innerPadding ->
         when (currentScreen) {
@@ -142,6 +156,7 @@ fun VeggieVoiceApp(
                     onPauseSpeech = viewModel::pauseSpeech,
                     onResumeSpeech = viewModel::resumeSpeech,
                     onStopSpeech = viewModel::stopSpeech,
+                    onRecordingCancelled = viewModel::onRecordingCancelled,
                     modifier = Modifier.padding(innerPadding)
                 )
             }
@@ -166,6 +181,7 @@ fun VeggieVoiceApp(
                     onPauseSpeech = viewModel::pauseSpeech,
                     onResumeSpeech = viewModel::resumeSpeech,
                     onStopSpeech = viewModel::stopSpeech,
+                    onRecordingCancelled = viewModel::onRecordingCancelled,
                     modifier = Modifier.padding(innerPadding)
                 )
             }
@@ -188,6 +204,44 @@ fun VeggieVoiceApp(
                     onPauseSpeech = viewModel::pauseSpeech,
                     onResumeSpeech = viewModel::resumeSpeech,
                     onStopSpeech = viewModel::stopSpeech,
+                    onStartLiveCooking = {
+                        if (recipe != null) {
+                            viewModel.startLiveCooking(recipe)
+                            navigateTo(AppScreen.LiveCooking(recipe.id))
+                        }
+                    },
+                    onRecordingCancelled = viewModel::onRecordingCancelled,
+                    modifier = Modifier.padding(innerPadding)
+                )
+            }
+
+            is AppScreen.LiveCooking -> {
+                LiveCookingScreen(
+                    uiState = uiState,
+                    onBack = ::popBack,
+                    onPreviousStep = viewModel::previousCookingStep,
+                    onRepeatStep = viewModel::repeatCookingStep,
+                    onNextStep = viewModel::nextCookingStep,
+                    onPauseCooking = viewModel::pauseCooking,
+                    onResumeCooking = viewModel::resumeCooking,
+                    onStopCooking = viewModel::stopCooking,
+                    onPauseTimer = viewModel::pauseTimer,
+                    onResumeTimer = viewModel::resumeTimer,
+                    onResetTimer = viewModel::resetTimer,
+                    onCancelTimer = viewModel::cancelTimer,
+                    onAddQuickTimer = { secs, label -> viewModel.startManualTimer(secs, label) },
+                    onDismissTimerAlert = viewModel::dismissTimerAlert,
+                    onNotificationPermissionGranted = viewModel::onNotificationPermissionGranted,
+                    onNotificationPermissionDenied = viewModel::onNotificationPermissionDenied,
+                    onRecordingStarted = viewModel::onLiveRecordingStarted,
+                    onMicrophonePermissionDenied = viewModel::onMicrophonePermissionDenied,
+                    onRecordingError = viewModel::onLiveRecordingError,
+                    onAudioRecorded = viewModel::transcribeLiveCookingCommand,
+                    onPlaySpeech = viewModel::playSpeech,
+                    onPauseSpeech = viewModel::pauseSpeech,
+                    onResumeSpeech = viewModel::resumeSpeech,
+                    onStopSpeech = viewModel::stopSpeech,
+                    onRecordingCancelled = viewModel::onRecordingCancelled,
                     modifier = Modifier.padding(innerPadding)
                 )
             }

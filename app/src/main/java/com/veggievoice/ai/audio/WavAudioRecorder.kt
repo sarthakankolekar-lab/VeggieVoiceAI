@@ -8,6 +8,7 @@ import android.media.MediaRecorder
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -16,95 +17,166 @@ import java.io.File
 import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Records 16 kHz, 16-bit mono PCM audio into a temporary WAV file for Gnani Prisma v3.0 STT.
+ * Thread-safe 16 kHz, 16-bit mono PCM audio recorder for Gnani Prisma v3.0 STT.
+ * Ensures only one active recording session exists at a time and prevents reads on released hardware.
  */
 class WavAudioRecorder(private val context: Context) {
 
+    private val lock = Any()
     private var audioRecord: AudioRecord? = null
     private var recordingJob: Job? = null
     private val pcmBuffer = ByteArrayOutputStream()
-    private val scope = CoroutineScope(Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val isRecordingFlag = AtomicBoolean(false)
+    private val isStoppingFlag = AtomicBoolean(false)
+
+    val isRecording: Boolean
+        get() = isRecordingFlag.get()
 
     @SuppressLint("MissingPermission")
     fun startRecording(): Boolean {
-        stopAndReleaseOnly()
-        pcmBuffer.reset()
+        synchronized(lock) {
+            if (isRecordingFlag.get() || isStoppingFlag.get()) {
+                return false
+            }
+            stopAndReleaseLocked()
+            pcmBuffer.reset()
 
-        val minBufferSize = AudioRecord.getMinBufferSize(
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        )
-        if (minBufferSize == AudioRecord.ERROR || minBufferSize == AudioRecord.ERROR_BAD_VALUE) {
-            return false
-        }
+            val minBufferSize = AudioRecord.getMinBufferSize(
+                SAMPLE_RATE,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            )
+            if (minBufferSize == AudioRecord.ERROR || minBufferSize == AudioRecord.ERROR_BAD_VALUE) {
+                return false
+            }
 
-        val bufferSize = maxOf(minBufferSize * 2, 4096)
-        val recorder = AudioRecord(
-            MediaRecorder.AudioSource.MIC,
-            SAMPLE_RATE,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            bufferSize
-        )
+            val bufferSize = maxOf(minBufferSize * 2, 4096)
+            val recorder = try {
+                AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    bufferSize
+                )
+            } catch (_: Exception) {
+                return false
+            }
 
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            recorder.release()
-            return false
-        }
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                try {
+                    recorder.release()
+                } catch (_: Exception) {
+                    // Ignore cleanup errors
+                }
+                return false
+            }
 
-        audioRecord = recorder
-        recorder.startRecording()
+            try {
+                recorder.startRecording()
+            } catch (_: IllegalStateException) {
+                try {
+                    recorder.release()
+                } catch (_: Exception) {
+                    // Ignore cleanup errors
+                }
+                return false
+            }
 
-        recordingJob = scope.launch {
-            val chunk = ByteArray(bufferSize)
-            while (isActive) {
-                val bytesRead = recorder.read(chunk, 0, chunk.size)
-                if (bytesRead > 0) {
-                    synchronized(pcmBuffer) {
-                        pcmBuffer.write(chunk, 0, bytesRead)
+            if (recorder.recordingState != AudioRecord.RECORDSTATE_RECORDING) {
+                try {
+                    recorder.release()
+                } catch (_: Exception) {
+                    // Ignore cleanup errors
+                }
+                return false
+            }
+
+            audioRecord = recorder
+            isRecordingFlag.set(true)
+
+            recordingJob = scope.launch {
+                val chunk = ByteArray(bufferSize)
+                try {
+                    while (isActive && isRecordingFlag.get()) {
+                        val bytesRead = try {
+                            recorder.read(chunk, 0, chunk.size)
+                        } catch (_: Exception) {
+                            break
+                        }
+                        if (bytesRead > 0) {
+                            synchronized(pcmBuffer) {
+                                pcmBuffer.write(chunk, 0, bytesRead)
+                            }
+                        } else if (bytesRead == AudioRecord.ERROR_INVALID_OPERATION || bytesRead == AudioRecord.ERROR_BAD_VALUE) {
+                            break
+                        }
                     }
+                } finally {
+                    isRecordingFlag.set(false)
                 }
             }
+            return true
         }
-        return true
     }
 
     suspend fun stopRecording(): File? = withContext(Dispatchers.IO) {
-        val job = recordingJob
-        recordingJob = null
-        job?.cancel()
-        stopAndReleaseOnly()
-
-        val pcmBytes = synchronized(pcmBuffer) {
-            pcmBuffer.toByteArray()
-        }
-        pcmBuffer.reset()
-
-        if (pcmBytes.isEmpty()) {
+        if (!isStoppingFlag.compareAndSet(false, true)) {
             return@withContext null
         }
+        try {
+            val job: Job?
+            synchronized(lock) {
+                isRecordingFlag.set(false)
+                job = recordingJob
+                recordingJob = null
+            }
+            // Wait for reader coroutine to exit before releasing AudioRecord hardware.
+            job?.cancel()
+            job?.join()
 
-        val outputFile = File(context.cacheDir, "veggievoice_recording_${System.currentTimeMillis()}.wav")
-        FileOutputStream(outputFile).use { fos ->
-            fos.write(createWavHeader(pcmBytes.size))
-            fos.write(pcmBytes)
+            val pcmBytes: ByteArray
+            synchronized(lock) {
+                stopAndReleaseLocked()
+                pcmBytes = synchronized(pcmBuffer) {
+                    val data = pcmBuffer.toByteArray()
+                    pcmBuffer.reset()
+                    data
+                }
+            }
+
+            if (pcmBytes.isEmpty()) {
+                return@withContext null
+            }
+
+            val outputFile = File(context.cacheDir, "veggievoice_recording_${System.currentTimeMillis()}.wav")
+            FileOutputStream(outputFile).use { fos ->
+                fos.write(createWavHeader(pcmBytes.size))
+                fos.write(pcmBytes)
+            }
+            outputFile
+        } finally {
+            isStoppingFlag.set(false)
         }
-        outputFile
     }
 
     fun cancelRecording() {
-        recordingJob?.cancel()
-        recordingJob = null
-        stopAndReleaseOnly()
-        synchronized(pcmBuffer) {
-            pcmBuffer.reset()
+        synchronized(lock) {
+            isRecordingFlag.set(false)
+            recordingJob?.cancel()
+            recordingJob = null
+            stopAndReleaseLocked()
+            synchronized(pcmBuffer) {
+                pcmBuffer.reset()
+            }
         }
     }
 
-    private fun stopAndReleaseOnly() {
+    private fun stopAndReleaseLocked() {
         val recorder = audioRecord ?: return
         audioRecord = null
         try {
@@ -114,7 +186,11 @@ class WavAudioRecorder(private val context: Context) {
         } catch (_: IllegalStateException) {
             // Ignore if already stopped
         } finally {
-            recorder.release()
+            try {
+                recorder.release()
+            } catch (_: Exception) {
+                // Ignore release errors
+            }
         }
     }
 
@@ -127,8 +203,8 @@ class WavAudioRecorder(private val context: Context) {
         header.putInt(totalDataLen)
         header.put("WAVE".toByteArray(Charsets.US_ASCII))
         header.put("fmt ".toByteArray(Charsets.US_ASCII))
-        header.putInt(16) // Subchunk1Size for PCM
-        header.putShort(1) // AudioFormat = 1 (PCM)
+        header.putInt(16)
+        header.putShort(1)
         header.putShort(CHANNELS.toShort())
         header.putInt(SAMPLE_RATE)
         header.putInt(byteRate)

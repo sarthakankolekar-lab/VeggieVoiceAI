@@ -42,7 +42,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
@@ -102,6 +104,7 @@ fun HomeScreen(
     onPauseSpeech: () -> Unit,
     onResumeSpeech: () -> Unit,
     onStopSpeech: () -> Unit,
+    onRecordingCancelled: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -112,6 +115,7 @@ fun HomeScreen(
     DisposableEffect(audioRecorder) {
         onDispose {
             audioRecorder.cancelRecording()
+            onRecordingCancelled()
         }
     }
 
@@ -166,9 +170,20 @@ fun HomeScreen(
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {
             item {
+                val hasActiveChatOrState = uiState.conversationHistory.isNotEmpty() ||
+                    uiState.ingredients.isNotEmpty() ||
+                    uiState.preferences.isNotEmpty() ||
+                    !uiState.lastTranscript.isNullOrBlank() ||
+                    !uiState.assistantReply.isNullOrBlank() ||
+                    uiState.isRecording ||
+                    uiState.isTranscribing ||
+                    uiState.isUnderstandingRequest
                 BrandHeader(
-                    showReset = uiState.conversationHistory.isNotEmpty() || uiState.ingredients.isNotEmpty(),
-                    onNewConversation = onNewConversation
+                    showReset = hasActiveChatOrState,
+                    onNewConversation = {
+                        audioRecorder.cancelRecording()
+                        onNewConversation()
+                    }
                 )
             }
 
@@ -277,9 +292,10 @@ private fun BrandHeader(
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Row(
+            modifier = Modifier.weight(1f),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -296,23 +312,36 @@ private fun BrandHeader(
                     )
                 }
             }
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "VeggieVoice AI",
                     style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Voice-First Vegetarian Cooking Assistant",
+                    text = "Voice-First Cooking Assistant",
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
         if (showReset) {
-            TextButton(onClick = onNewConversation) {
-                Text("New chat")
+            OutlinedButton(
+                onClick = onNewConversation,
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "New Chat",
+                    maxLines = 1,
+                    softWrap = false,
+                    style = MaterialTheme.typography.labelLarge
+                )
             }
         }
     }
@@ -529,16 +558,19 @@ private fun DetectedContextCard(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "Understood from your kitchen • $selectedCookingTime min",
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
                 TextButton(onClick = onClearAll) {
-                    Text("Clear")
+                    Text("Clear", maxLines = 1, softWrap = false)
                 }
             }
 
