@@ -20,6 +20,8 @@ interface TimerAlarmScheduler {
     fun cancelTimer(timerId: String)
     fun cancelAll(timerIds: Collection<String>)
     fun canScheduleExactAlarms(): Boolean
+    fun triggerAlarmNow(timer: CookingTimer, recipeName: String) {}
+    fun stopAlarmNow() {}
 }
 
 /**
@@ -90,6 +92,21 @@ class AndroidTimerAlarmScheduler(
 
     override fun cancelAll(timerIds: Collection<String>) {
         timerIds.forEach { cancelTimer(it) }
+    }
+
+    override fun triggerAlarmNow(timer: CookingTimer, recipeName: String) {
+        CookingTimerAlarmReceiver.triggerAlarmAlert(
+            context = context,
+            timerId = timer.id,
+            recipeName = recipeName,
+            label = timer.label,
+            stepNumber = timer.stepIndex + 1,
+            message = timer.completionMessage
+        )
+    }
+
+    override fun stopAlarmNow() {
+        CookingTimerAlarmReceiver.stopActiveAlarmSound()
     }
 
     private fun buildPendingIntent(timer: CookingTimer, recipeName: String): PendingIntent {

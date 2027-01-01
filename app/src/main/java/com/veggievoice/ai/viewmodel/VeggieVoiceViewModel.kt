@@ -76,7 +76,7 @@ data class LiveCookingState(
                 (it.status == CookingTimerStatus.RUNNING || it.status == CookingTimerStatus.PAUSED)
         }
     val suggestedStepDuration
-        get() = com.veggievoice.ai.cooking.CookingStepParser.extractDuration(currentStepText)
+        get() = CookingStepParser.inferSuggestedDuration(currentStepText)
 }
 
 data class VeggieVoiceUiState(
@@ -1457,7 +1457,7 @@ class VeggieVoiceViewModel(
         val live = _uiState.value.liveCooking
         tickerJob?.cancel()
         speechController?.stop()
-        com.veggievoice.ai.cooking.CookingTimerAlarmReceiver.stopActiveAlarmSound()
+        alarmScheduler?.stopAlarmNow()
         alarmScheduler?.cancelAll(live.timers.map { it.id })
         sessionStorage?.clear()
         _uiState.update { state ->
@@ -1466,11 +1466,18 @@ class VeggieVoiceViewModel(
     }
 
     /**
+     * Silences an actively ringing alarm and vibration immediately without advancing the step.
+     */
+    fun silenceAlarm() {
+        alarmScheduler?.stopAlarmNow()
+    }
+
+    /**
      * Silences any active alarm ringtone, clears the step-done prompt, and automatically
      * moves to the next step (speaking it aloud and auto-starting its timer if it has one).
      */
     fun confirmStepDone() {
-        com.veggievoice.ai.cooking.CookingTimerAlarmReceiver.stopActiveAlarmSound()
+        alarmScheduler?.stopAlarmNow()
         _uiState.update { state ->
             state.copy(
                 liveCooking = state.liveCooking.copy(
@@ -1489,7 +1496,7 @@ class VeggieVoiceViewModel(
      */
     fun extendStepTimer(extraSeconds: Int) {
         if (extraSeconds < 5) return
-        com.veggievoice.ai.cooking.CookingTimerAlarmReceiver.stopActiveAlarmSound()
+        alarmScheduler?.stopAlarmNow()
         val live = _uiState.value.liveCooking
         val recipe = live.recipe ?: return
         val lang = _uiState.value.currentLanguage
@@ -1497,7 +1504,7 @@ class VeggieVoiceViewModel(
         val targetId = live.completedTimerId
         val existing = live.timers.firstOrNull { it.id == targetId }
             ?: live.timers.lastOrNull { it.stepIndex == live.currentStepIndex }
-        val label = existing?.label ?: CookingStepParser.extractDuration(live.currentStepText)?.label ?: "Cooking"
+        val label = existing?.label ?: CookingStepParser.inferSuggestedDuration(live.currentStepText).label
         val nextStepText = recipe.steps.getOrNull(live.currentStepIndex + 1)
         val completionMsg = CookingStepParser.buildCompletionMessage(
             label = label,
@@ -1561,12 +1568,73 @@ class VeggieVoiceViewModel(
     }
 
     /**
+     * Starts or replaces the current step's timer with an exact user-selected or typed duration.
+     */
+    fun setStepTimer(durationSeconds: Int) {
+        if (durationSeconds < 5 || durationSeconds > 6 * 3600) return
+        alarmScheduler?.stopAlarmNow()
+        val live = _uiState.value.liveCooking
+        val recipe = live.recipe ?: return
+        val lang = _uiState.value.currentLanguage
+        val now = clockMs()
+        val label = CookingStepParser.inferSuggestedDuration(live.currentStepText).label
+        val nextStepText = recipe.steps.getOrNull(live.currentStepIndex + 1)
+        val completionMsg = CookingStepParser.buildCompletionMessage(
+            label = label,
+            totalSeconds = durationSeconds,
+            nextStepText = nextStepText,
+            languageCode = lang
+        )
+
+        val previousStepTimers = live.timers.filter { it.stepIndex == live.currentStepIndex }
+        previousStepTimers.forEach { alarmScheduler?.cancelTimer(it.id) }
+
+        val timer = CookingTimer(
+            id = "step_${live.currentStepIndex}_${UUID.randomUUID().toString().take(8)}",
+            label = label,
+            stepIndex = live.currentStepIndex,
+            totalSeconds = durationSeconds,
+            remainingSeconds = durationSeconds,
+            endTimeEpochMs = now + durationSeconds * 1000L,
+            status = CookingTimerStatus.RUNNING,
+            completionMessage = completionMsg,
+            isAutoStarted = false
+        )
+
+        val sched = alarmScheduler?.scheduleTimer(timer, recipe.name)
+        val durSpeech = CookingStepParser.formatDurationSpeech(durationSeconds, lang)
+        val reply = when (lang) {
+            "hi" -> "$durSpeech का $label टाइमर शुरू हो गया है। समय पूरा होने पर अलार्म बजेगा।"
+            "mr" -> "$durSpeech चा $label टायमर सुरू झाला आहे. वेळ झाल्यावर अलार्म वाजेल."
+            else -> "Started a $durSpeech $label timer. I'll ring the alarm when it's done."
+        }
+
+        _uiState.update { state ->
+            val retainedTimers = state.liveCooking.timers.filter { it.stepIndex != live.currentStepIndex }
+            state.copy(
+                liveCooking = state.liveCooking.copy(
+                    timers = retainedTimers + timer,
+                    completedAlertMessage = null,
+                    awaitingStepConfirmation = false,
+                    completedTimerId = null,
+                    exactAlarmFallbackActive = state.liveCooking.exactAlarmFallbackActive || (sched?.usedExactFallback == true),
+                    lastAssistantReply = reply,
+                    conversation = (state.liveCooking.conversation + ConversationMessage("assistant", reply)).takeLast(20)
+                )
+            )
+        }
+        persistCookingSession()
+        ensureTickerRunning()
+        speechController?.speak(reply, _uiState.value.currentTtsLocale)
+    }
+
+    /**
      * Starts the current step's suggested duration timer (if present and not already running).
      */
     fun startSuggestedStepTimer() {
         val live = _uiState.value.liveCooking
-        val recipe = live.recipe ?: return
-        val suggested = live.suggestedStepDuration ?: return
+        if (live.recipe == null) return
+        val suggested = live.suggestedStepDuration
         val autoId = CookingStepParser.autoTimerId(live.currentStepIndex, suggested.durationSeconds)
         if (live.timers.any { it.id == autoId && it.status == CookingTimerStatus.RUNNING }) return
         extendStepTimer(suggested.durationSeconds)
@@ -1975,7 +2043,9 @@ class VeggieVoiceViewModel(
         }
 
         if (newlyCompleted.isNotEmpty()) {
+            val recipeName = live.recipe?.name ?: "VeggieVoice AI"
             newlyCompleted.forEach { finished ->
+                alarmScheduler?.triggerAlarmNow(finished, recipeName)
                 handleTimerCompletionAlert(finished.id, finished.completionMessage)
             }
             persistCookingSession()

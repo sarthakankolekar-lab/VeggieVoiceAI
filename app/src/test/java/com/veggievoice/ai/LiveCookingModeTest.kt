@@ -79,6 +79,8 @@ class LiveCookingModeTest {
     private class FakeAlarmScheduler(private val exactAllowed: Boolean = true) : TimerAlarmScheduler {
         val scheduled = mutableMapOf<String, CookingTimer>()
         val cancelled = mutableListOf<String>()
+        var alarmTriggeredCount = 0
+        var alarmStoppedCount = 0
 
         override fun scheduleTimer(timer: CookingTimer, recipeName: String): AlarmScheduleResult {
             scheduled[timer.id] = timer
@@ -95,6 +97,14 @@ class LiveCookingModeTest {
         }
 
         override fun canScheduleExactAlarms(): Boolean = exactAllowed
+
+        override fun triggerAlarmNow(timer: CookingTimer, recipeName: String) {
+            alarmTriggeredCount++
+        }
+
+        override fun stopAlarmNow() {
+            alarmStoppedCount++
+        }
     }
 
     private class InMemorySessionStorage : CookingSessionStorage {
@@ -358,5 +368,91 @@ class LiveCookingModeTest {
         assertEquals(2, vm.uiState.value.liveCooking.currentStepIndex)
         assertEquals(600, vm.uiState.value.liveCooking.currentStepTimer!!.totalSeconds)
         assertTrue(fakeTts.spoken.last().first.contains("Simmer the curry for 10 minutes"))
+    }
+
+    @Test
+    fun `every untimed step gets a realistic suggested duration and timer completion rings alarm immediately`() {
+        assertEquals(60, CookingStepParser.inferSuggestedDuration("Heat 2 tbsp oil and crackle the cumin seeds.").durationSeconds)
+        assertEquals(240, CookingStepParser.inferSuggestedDuration("Saute until onions turn golden.").durationSeconds)
+        assertEquals(240, CookingStepParser.inferSuggestedDuration("Cook tomatoes until soft and oil separates.").durationSeconds)
+        assertEquals(180, CookingStepParser.inferSuggestedDuration("Wash, peel and chop the potatoes.").durationSeconds)
+        assertEquals(720, CookingStepParser.inferSuggestedDuration("Cover and simmer for 12-15 minutes.").durationSeconds)
+
+        var nowMs = 5_000_000L
+        val fakeTts = FakeTts()
+        val fakeAlarms = FakeAlarmScheduler(exactAllowed = true)
+        val repo = LocalRecipeRepository()
+        val vm = VeggieVoiceViewModel(
+            recipeRepository = repo,
+            recommendationService = LocalRecipeMatcher(repo),
+            savedRecipesRepository = InMemorySavedRecipesRepository(),
+            dispatcher = Dispatchers.Unconfined,
+            speechController = fakeTts,
+            alarmScheduler = fakeAlarms,
+            clockMs = { nowMs },
+            enableTicker = false
+        )
+
+        vm.startLiveCooking(testRecipe)
+        // Start manual 2-minute timer on Step 1
+        vm.extendStepTimer(120)
+        assertEquals(120, vm.uiState.value.liveCooking.currentStepTimer!!.totalSeconds)
+        assertEquals(0, fakeAlarms.alarmTriggeredCount)
+
+        // When countdown reaches 00:00 in foreground, alarm ringtone + vibration MUST trigger!
+        nowMs += 120_000L
+        vm.reconcileActiveTimers()
+        assertEquals(1, fakeAlarms.alarmTriggeredCount)
+        assertTrue(vm.uiState.value.liveCooking.awaitingStepConfirmation)
+
+        // Silence alarm stops ringtone immediately
+        val stopsBefore = fakeAlarms.alarmStoppedCount
+        vm.silenceAlarm()
+        assertEquals(stopsBefore + 1, fakeAlarms.alarmStoppedCount)
+    }
+
+    @Test
+    fun `smart suggestions cover chop and masala steps and custom typed timer replaces running step timer`() {
+        assertEquals(180, CookingStepParser.inferSuggestedDuration("Chop onions and put in the pan.").durationSeconds)
+        assertEquals("Prep & chop", CookingStepParser.inferSuggestedDuration("Chop onions and put in the pan.").label)
+        assertEquals(60, CookingStepParser.inferSuggestedDuration("Add masalas and salt.").durationSeconds)
+        assertEquals("Add spices", CookingStepParser.inferSuggestedDuration("Add masalas and salt.").label)
+        assertEquals(180, CookingStepParser.inferSuggestedDuration("Cook the masala until oil separates.").durationSeconds)
+        assertEquals(60, CookingStepParser.inferSuggestedDuration("Add water as required.").durationSeconds)
+
+        // Custom typed duration parsing
+        assertEquals(45, CookingStepParser.parseCustomDuration("0", "45"))
+        assertEquals(210, CookingStepParser.parseCustomDuration("3", "30"))
+        assertEquals(90, CookingStepParser.parseCustomDuration("", "90"))
+        assertEquals(900, CookingStepParser.parseCustomDuration("15", ""))
+        assertNull(CookingStepParser.parseCustomDuration("", ""))
+        assertNull(CookingStepParser.parseCustomDuration("0", "3"))
+        assertNull(CookingStepParser.parseCustomDuration("400", "0"))
+
+        val nowMs = 6_000_000L
+        val fakeTts = FakeTts()
+        val fakeAlarms = FakeAlarmScheduler(exactAllowed = true)
+        val repo = LocalRecipeRepository()
+        val vm = VeggieVoiceViewModel(
+            recipeRepository = repo,
+            recommendationService = LocalRecipeMatcher(repo),
+            savedRecipesRepository = InMemorySavedRecipesRepository(),
+            dispatcher = Dispatchers.Unconfined,
+            speechController = fakeTts,
+            alarmScheduler = fakeAlarms,
+            clockMs = { nowMs },
+            enableTicker = false
+        )
+
+        vm.startLiveCooking(testRecipe)
+        vm.setStepTimer(95) // custom typed 1m 35s
+        assertEquals(95, vm.uiState.value.liveCooking.currentStepTimer!!.totalSeconds)
+        assertEquals(1, vm.uiState.value.liveCooking.timers.size)
+
+        // Editing running timer to custom typed 4m 00s replaces the existing step timer cleanly
+        vm.setStepTimer(240)
+        assertEquals(1, vm.uiState.value.liveCooking.timers.size)
+        assertEquals(240, vm.uiState.value.liveCooking.currentStepTimer!!.totalSeconds)
+        assertEquals(CookingTimerStatus.RUNNING, vm.uiState.value.liveCooking.currentStepTimer!!.status)
     }
 }

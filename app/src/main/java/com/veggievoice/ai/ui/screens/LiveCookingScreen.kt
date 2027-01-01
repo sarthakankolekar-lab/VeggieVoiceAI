@@ -25,31 +25,43 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,6 +76,12 @@ import com.veggievoice.ai.ui.components.AssistantStatusBadge
 import com.veggievoice.ai.viewmodel.VeggieVoiceUiState
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.Locale
+
+private val quickTimerPresetsSeconds = listOf(30, 60, 120, 180, 300, 600)
+
+private fun formatPresetLabel(seconds: Int): String =
+    if (seconds < 60) "${seconds}s" else "${seconds / 60} min"
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -72,8 +90,9 @@ fun LiveCookingScreen(
     onBack: () -> Unit,
     onRepeatStep: () -> Unit,
     onConfirmStepDone: () -> Unit,
-    onStartSuggestedTimer: () -> Unit,
+    onStartTimerSeconds: (Int) -> Unit,
     onExtendTimer: (Int) -> Unit,
+    onSilenceAlarm: () -> Unit,
     onPauseCooking: () -> Unit,
     onResumeCooking: () -> Unit,
     onStopCooking: () -> Unit,
@@ -94,6 +113,33 @@ fun LiveCookingScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val audioRecorder = remember(context) { WavAudioRecorder(context) }
+
+    // Every step always has a realistic default timer duration ready to adjust or type!
+    val suggested = live.suggestedStepDuration
+    val focusManager = LocalFocusManager.current
+    var minutesText by remember(live.currentStepIndex, recipe?.id) {
+        mutableStateOf((suggested.durationSeconds / 60).toString())
+    }
+    var secondsText by remember(live.currentStepIndex, recipe?.id) {
+        mutableStateOf(String.format(Locale.US, "%02d", suggested.durationSeconds % 60))
+    }
+    val parsedReadySeconds = CookingStepParser.parseCustomDuration(minutesText, secondsText)
+
+    var showEditRunningTimer by remember(live.currentStepIndex, recipe?.id) { mutableStateOf(false) }
+    var editMinutesText by remember(live.currentStepIndex, recipe?.id) { mutableStateOf("2") }
+    var editSecondsText by remember(live.currentStepIndex, recipe?.id) { mutableStateOf("00") }
+    val parsedEditSeconds = CookingStepParser.parseCustomDuration(editMinutesText, editSecondsText)
+
+    var showCustomExtend by remember(live.currentStepIndex, live.completedTimerId) { mutableStateOf(false) }
+    var extendMinutesText by remember(live.currentStepIndex, live.completedTimerId) { mutableStateOf("2") }
+    var extendSecondsText by remember(live.currentStepIndex, live.completedTimerId) { mutableStateOf("00") }
+    val parsedExtendSeconds = CookingStepParser.parseCustomDuration(extendMinutesText, extendSecondsText)
+
+    fun applyReadySeconds(secs: Int) {
+        val clamped = secs.coerceIn(5, 6 * 3600)
+        minutesText = (clamped / 60).toString()
+        secondsText = String.format(Locale.US, "%02d", clamped % 60)
+    }
 
     DisposableEffect(audioRecorder) {
         onDispose {
@@ -154,7 +200,6 @@ fun LiveCookingScreen(
     val displayStepNumber = (live.currentStepIndex + 1).coerceAtMost(totalSteps)
     val progress = if (live.isCompleted) 1f else displayStepNumber.toFloat() / totalSteps.toFloat()
     val stepTimer = live.currentStepTimer
-    val suggested = live.suggestedStepDuration
     val otherActiveTimers = live.activeTimers.filter { it.id != stepTimer?.id }
 
     Scaffold(
@@ -230,7 +275,7 @@ fun LiveCookingScreen(
                     }
                 }
 
-                // Current step instruction card (clean, calm, legible across the kitchen)
+                // Current Step Card with ALWAYS-VISIBLE Timer & Alarm Check-In
                 item {
                     Surface(
                         shape = RoundedCornerShape(24.dp),
@@ -238,7 +283,7 @@ fun LiveCookingScreen(
                         border = BorderStroke(
                             width = if (live.awaitingStepConfirmation) 2.dp else 1.5.dp,
                             color = if (live.awaitingStepConfirmation) {
-                                MaterialTheme.colorScheme.tertiary
+                                MaterialTheme.colorScheme.error
                             } else {
                                 MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
                             }
@@ -257,23 +302,22 @@ fun LiveCookingScreen(
                             ) {
                                 Surface(
                                     shape = CircleShape,
-                                    color = if (live.awaitingStepConfirmation) {
-                                        MaterialTheme.colorScheme.tertiaryContainer
-                                    } else {
-                                        MaterialTheme.colorScheme.primaryContainer
+                                    color = when {
+                                        live.awaitingStepConfirmation -> MaterialTheme.colorScheme.errorContainer
+                                        else -> MaterialTheme.colorScheme.primaryContainer
                                     }
                                 ) {
                                     Text(
                                         text = when {
                                             live.isCompleted -> "All done!"
-                                            live.awaitingStepConfirmation -> "Timer finished!"
+                                            live.awaitingStepConfirmation -> "Alarm ringing!"
                                             live.isPaused -> "Paused"
-                                            stepTimer != null -> "Waiting for timer..."
-                                            else -> "Current Step"
+                                            stepTimer != null -> "Timer running..."
+                                            else -> suggested.label
                                         },
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (live.awaitingStepConfirmation) {
-                                            MaterialTheme.colorScheme.onTertiaryContainer
+                                            MaterialTheme.colorScheme.error
                                         } else {
                                             MaterialTheme.colorScheme.onPrimaryContainer
                                         },
@@ -302,86 +346,11 @@ fun LiveCookingScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
 
-                            // Spotlight Timer Display when the step timer is actively running/paused
-                            if (stepTimer != null && !live.isCompleted) {
-                                Surface(
-                                    shape = RoundedCornerShape(18.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(18.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Text(
-                                            text = stepTimer.label,
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                                        )
-                                        Text(
-                                            text = stepTimer.formattedRemaining,
-                                            style = MaterialTheme.typography.displaySmall.copy(
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 44.sp
-                                            ),
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                        LinearProgressIndicator(
-                                            progress = { stepTimer.progress },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(8.dp),
-                                            color = MaterialTheme.colorScheme.primary,
-                                            trackColor = MaterialTheme.colorScheme.surface
-                                        )
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            FilledTonalButton(
-                                                onClick = {
-                                                    if (stepTimer.status == CookingTimerStatus.RUNNING) {
-                                                        onPauseTimer(stepTimer.id)
-                                                    } else {
-                                                        onResumeTimer(stepTimer.id)
-                                                    }
-                                                },
-                                                shape = RoundedCornerShape(12.dp)
-                                            ) {
-                                                Icon(
-                                                    painter = painterResource(
-                                                        id = if (stepTimer.status == CookingTimerStatus.RUNNING) {
-                                                            R.drawable.ic_pause
-                                                        } else {
-                                                            R.drawable.ic_play
-                                                        }
-                                                    ),
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    if (stepTimer.status == CookingTimerStatus.RUNNING) "Pause Timer" else "Resume Timer"
-                                                )
-                                            }
-                                            OutlinedButton(
-                                                onClick = { onCancelTimer(stepTimer.id) },
-                                                shape = RoundedCornerShape(12.dp)
-                                            ) {
-                                                Text("Cancel")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // When timer finishes: ring + clear 2-choice Check-In prompt!
+                            // 1) ALARM RINGING CHECK-IN STATE
                             if (live.awaitingStepConfirmation && !live.isCompleted) {
                                 Surface(
                                     shape = RoundedCornerShape(18.dp),
-                                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                                    color = MaterialTheme.colorScheme.errorContainer,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Column(
@@ -391,10 +360,20 @@ fun LiveCookingScreen(
                                         verticalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
                                         Text(
+                                            text = "00:00",
+                                            style = MaterialTheme.typography.displaySmall.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 42.sp
+                                            ),
+                                            color = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.align(Alignment.CenterHorizontally)
+                                        )
+                                        Text(
                                             text = live.completedAlertMessage
                                                 ?: "Timer finished! Is this step done?",
                                             style = MaterialTheme.typography.titleMedium,
-                                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                                            color = MaterialTheme.colorScheme.onErrorContainer,
+                                            textAlign = TextAlign.Center
                                         )
 
                                         Button(
@@ -424,9 +403,9 @@ fun LiveCookingScreen(
                                         }
 
                                         Text(
-                                            text = "Need more time?",
+                                            text = "Add more time:",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                                            color = MaterialTheme.colorScheme.onErrorContainer
                                         )
                                         FlowRow(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -444,75 +423,345 @@ fun LiveCookingScreen(
                                                 onClick = { onExtendTimer(300) },
                                                 shape = RoundedCornerShape(12.dp)
                                             ) { Text("+5 min") }
+                                            FilterChip(
+                                                selected = showCustomExtend,
+                                                onClick = { showCustomExtend = !showCustomExtend },
+                                                label = { Text("Custom") }
+                                            )
+                                            OutlinedButton(
+                                                onClick = onSilenceAlarm,
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) { Text("Stop Alarm") }
+                                        }
+
+                                        if (showCustomExtend) {
+                                            CustomTimerInputRow(
+                                                minutesText = extendMinutesText,
+                                                secondsText = extendSecondsText,
+                                                onMinutesChange = { extendMinutesText = it },
+                                                onSecondsChange = { extendSecondsText = it },
+                                                onStepDelta = { delta ->
+                                                    val base = parsedExtendSeconds ?: 60
+                                                    val next = (base + delta).coerceIn(10, 6 * 3600)
+                                                    extendMinutesText = (next / 60).toString()
+                                                    extendSecondsText = String.format(Locale.US, "%02d", next % 60)
+                                                },
+                                                onDone = {
+                                                    focusManager.clearFocus()
+                                                    parsedExtendSeconds?.let {
+                                                        showCustomExtend = false
+                                                        onExtendTimer(it)
+                                                    }
+                                                }
+                                            )
+                                            Button(
+                                                onClick = {
+                                                    focusManager.clearFocus()
+                                                    parsedExtendSeconds?.let {
+                                                        showCustomExtend = false
+                                                        onExtendTimer(it)
+                                                    }
+                                                },
+                                                enabled = parsedExtendSeconds != null,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) {
+                                                Text(
+                                                    if (parsedExtendSeconds != null) {
+                                                        "Add ${CookingStepParser.formatDurationSpeech(parsedExtendSeconds, uiState.currentLanguage)}"
+                                                    } else {
+                                                        "Enter at least 5 seconds"
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                            } else if (!live.isCompleted) {
-                                // Not waiting for timer-ring confirmation:
-                                // Show Start Timer if step has duration and isn't running, plus clean Yes, Done button.
-                                if (stepTimer == null && suggested != null) {
-                                    Button(
-                                        onClick = onStartSuggestedTimer,
+                            }
+                            // 2) TIMER ACTIVELY RUNNING / PAUSED STATE
+                            else if (stepTimer != null && !live.isCompleted) {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(54.dp),
-                                        shape = RoundedCornerShape(14.dp)
+                                            .padding(18.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Icon(
-                                            painter = painterResource(id = R.drawable.ic_clock),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = "Start ${CookingStepParser.formatDurationSpeech(suggested.durationSeconds, uiState.currentLanguage)} Timer",
-                                            style = MaterialTheme.typography.titleMedium
+                                            text = stepTimer.label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer
                                         )
+                                        Text(
+                                            text = stepTimer.formattedRemaining,
+                                            style = MaterialTheme.typography.displaySmall.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 48.sp
+                                            ),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                        LinearProgressIndicator(
+                                            progress = { stepTimer.progress },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(8.dp),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            trackColor = MaterialTheme.colorScheme.surface
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    if (stepTimer.status == CookingTimerStatus.RUNNING) {
+                                                        onPauseTimer(stepTimer.id)
+                                                    } else {
+                                                        onResumeTimer(stepTimer.id)
+                                                    }
+                                                },
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) {
+                                                Icon(
+                                                    painter = painterResource(
+                                                        id = if (stepTimer.status == CookingTimerStatus.RUNNING) {
+                                                            R.drawable.ic_pause
+                                                        } else {
+                                                            R.drawable.ic_play
+                                                        }
+                                                    ),
+                                                    contentDescription = null,
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                                Text(
+                                                    if (stepTimer.status == CookingTimerStatus.RUNNING) "Pause" else "Resume",
+                                                    maxLines = 1
+                                                )
+                                            }
+                                            OutlinedButton(
+                                                onClick = { onCancelTimer(stepTimer.id) },
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) {
+                                                Text("Cancel", maxLines = 1)
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedButton(
+                                                onClick = { onExtendTimer(120) },
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(12.dp),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                                            ) { Text("+2 min", maxLines = 1) }
+                                            OutlinedButton(
+                                                onClick = {
+                                                    if (!showEditRunningTimer) {
+                                                        val seed = stepTimer.remainingSeconds.coerceAtLeast(30)
+                                                        editMinutesText = (seed / 60).toString()
+                                                        editSecondsText = String.format(Locale.US, "%02d", seed % 60)
+                                                    }
+                                                    showEditRunningTimer = !showEditRunningTimer
+                                                },
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(12.dp),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                                            ) { Text(if (showEditRunningTimer) "Close" else "Edit Time", maxLines = 1) }
+                                            OutlinedButton(
+                                                onClick = onConfirmStepDone,
+                                                modifier = Modifier.weight(1f),
+                                                shape = RoundedCornerShape(12.dp),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
+                                            ) { Text("Done", maxLines = 1) }
+                                        }
+
+                                        if (showEditRunningTimer) {
+                                            CustomTimerInputRow(
+                                                minutesText = editMinutesText,
+                                                secondsText = editSecondsText,
+                                                onMinutesChange = { editMinutesText = it },
+                                                onSecondsChange = { editSecondsText = it },
+                                                onStepDelta = { delta ->
+                                                    val base = parsedEditSeconds ?: stepTimer.remainingSeconds.coerceAtLeast(30)
+                                                    val next = (base + delta).coerceIn(10, 6 * 3600)
+                                                    editMinutesText = (next / 60).toString()
+                                                    editSecondsText = String.format(Locale.US, "%02d", next % 60)
+                                                },
+                                                onDone = {
+                                                    focusManager.clearFocus()
+                                                    parsedEditSeconds?.let {
+                                                        showEditRunningTimer = false
+                                                        onStartTimerSeconds(it)
+                                                    }
+                                                }
+                                            )
+                                            Button(
+                                                onClick = {
+                                                    focusManager.clearFocus()
+                                                    parsedEditSeconds?.let {
+                                                        showEditRunningTimer = false
+                                                        onStartTimerSeconds(it)
+                                                    }
+                                                },
+                                                enabled = parsedEditSeconds != null,
+                                                modifier = Modifier.fillMaxWidth(),
+                                                shape = RoundedCornerShape(12.dp)
+                                            ) {
+                                                Text(
+                                                    if (parsedEditSeconds != null) {
+                                                        "Set Timer to ${CookingStepParser.formatDurationSpeech(parsedEditSeconds, uiState.currentLanguage)}"
+                                                    } else {
+                                                        "Enter at least 5 seconds"
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            // 3) READY-TO-START STOPWATCH / TYPABLE TIMER PICKER (ALWAYS VISIBLE!)
+                            else if (!live.isCompleted) {
+                                Surface(
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                                    ) {
+                                        Text(
+                                            text = "Suggested: ${CookingStepParser.formatDurationSpeech(suggested.durationSeconds, uiState.currentLanguage)} · ${suggested.label}",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            textAlign = TextAlign.Center
+                                        )
+
+                                        Text(
+                                            text = "Tap a preset or type your own time (alarm rings when done)",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center
+                                        )
+
+                                        CustomTimerInputRow(
+                                            minutesText = minutesText,
+                                            secondsText = secondsText,
+                                            onMinutesChange = { minutesText = it },
+                                            onSecondsChange = { secondsText = it },
+                                            onStepDelta = { delta ->
+                                                val base = parsedReadySeconds ?: suggested.durationSeconds
+                                                applyReadySeconds(base + delta)
+                                            },
+                                            onDone = {
+                                                focusManager.clearFocus()
+                                                parsedReadySeconds?.let { onStartTimerSeconds(it) }
+                                            }
+                                        )
+
+                                        if (parsedReadySeconds == null) {
+                                            Text(
+                                                text = "Please enter between 5 seconds and 6 hours.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.error,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        } else if (parsedReadySeconds != suggested.durationSeconds) {
+                                            TextButton(
+                                                onClick = { applyReadySeconds(suggested.durationSeconds) },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    "Use suggested (${CookingStepParser.formatDurationSpeech(suggested.durationSeconds, uiState.currentLanguage)})",
+                                                    style = MaterialTheme.typography.labelMedium
+                                                )
+                                            }
+                                        }
+
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            quickTimerPresetsSeconds.forEach { secs ->
+                                                FilterChip(
+                                                    selected = parsedReadySeconds == secs,
+                                                    onClick = {
+                                                        focusManager.clearFocus()
+                                                        applyReadySeconds(secs)
+                                                    },
+                                                    label = { Text(formatPresetLabel(secs)) }
+                                                )
+                                            }
+                                        }
+
+                                        Button(
+                                            onClick = {
+                                                focusManager.clearFocus()
+                                                parsedReadySeconds?.let { onStartTimerSeconds(it) }
+                                            },
+                                            enabled = parsedReadySeconds != null,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(54.dp),
+                                            shape = RoundedCornerShape(14.dp),
+                                            colors = ButtonDefaults.buttonColors(
+                                                containerColor = MaterialTheme.colorScheme.primary
+                                            )
+                                        ) {
+                                            Icon(
+                                                painter = painterResource(id = R.drawable.ic_clock),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = if (parsedReadySeconds != null) {
+                                                    "Start ${CookingStepParser.formatDurationSpeech(parsedReadySeconds, uiState.currentLanguage)} Timer"
+                                                } else {
+                                                    "Enter a Valid Time"
+                                                },
+                                                style = MaterialTheme.typography.titleMedium
+                                            )
+                                        }
                                     }
                                 }
 
-                                if (stepTimer == null) {
-                                    FilledTonalButton(
-                                        onClick = onConfirmStepDone,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(50.dp),
-                                        shape = RoundedCornerShape(14.dp)
-                                    ) {
-                                        Icon(
-                                            painter = painterResource(id = R.drawable.ic_check),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            if (displayStepNumber >= totalSteps) "Yes, Finish Cooking" else "Yes, Done"
-                                        )
-                                    }
-                                } else {
-                                    // Timer is running — offer calm early-finish option only as subtle secondary action.
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        OutlinedButton(
-                                            onClick = { onExtendTimer(120) },
-                                            modifier = Modifier.weight(1f),
-                                            shape = RoundedCornerShape(12.dp)
-                                        ) { Text("+2 min") }
-                                        OutlinedButton(
-                                            onClick = onConfirmStepDone,
-                                            modifier = Modifier.weight(1f),
-                                            shape = RoundedCornerShape(12.dp)
-                                        ) { Text("Done Early") }
-                                    }
+                                FilledTonalButton(
+                                    onClick = onConfirmStepDone,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp),
+                                    shape = RoundedCornerShape(14.dp)
+                                ) {
+                                    Icon(
+                                        painter = painterResource(id = R.drawable.ic_check),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        if (displayStepNumber >= totalSteps) "Skip Timer & Finish" else "Done Without Timer"
+                                    )
                                 }
                             }
                         }
                     }
                 }
 
-                // Other background timers (if any multiple timers running simultaneously)
+                // Other background timers (if any)
                 if (otherActiveTimers.isNotEmpty()) {
                     item {
                         Text(
@@ -557,7 +806,7 @@ fun LiveCookingScreen(
                     }
                 }
 
-                // Voice Q&A mic (for asking questions or saying "Yes" / "Add 2 minutes")
+                // Voice Q&A mic
                 item {
                     Surface(
                         shape = RoundedCornerShape(20.dp),
@@ -618,7 +867,7 @@ fun LiveCookingScreen(
                                         text = when {
                                             live.isRecordingCommand -> "Listening... tap stop to send"
                                             live.isProcessingCommand -> live.statusMessage ?: "Thinking..."
-                                            else -> "Ask a question or say \"Yes\""
+                                            else -> "Ask a question or say \"Set timer for 3 minutes\""
                                         },
                                         style = MaterialTheme.typography.titleMedium,
                                         color = MaterialTheme.colorScheme.onSurface
@@ -701,6 +950,93 @@ fun LiveCookingScreen(
                 item { Spacer(modifier = Modifier.height(12.dp)) }
             }
         }
+    }
+}
+
+@Composable
+private fun CustomTimerInputRow(
+    minutesText: String,
+    secondsText: String,
+    onMinutesChange: (String) -> Unit,
+    onSecondsChange: (String) -> Unit,
+    onStepDelta: (Int) -> Unit,
+    onDone: () -> Unit
+) {
+    val focusManager = LocalFocusManager.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        OutlinedButton(
+            onClick = {
+                focusManager.clearFocus()
+                onStepDelta(-60)
+            },
+            shape = CircleShape,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+        ) { Text("-1m", maxLines = 1) }
+
+        OutlinedTextField(
+            value = minutesText,
+            onValueChange = { raw ->
+                val digits = raw.filter { it.isDigit() }.take(3)
+                onMinutesChange(digits)
+            },
+            label = { Text("Min") },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.headlineSmall.copy(
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            ),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Number,
+                imeAction = ImeAction.Next
+            ),
+            keyboardActions = KeyboardActions(
+                onNext = { focusManager.moveFocus(FocusDirection.Right) }
+            ),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.weight(1f)
+        )
+
+        Text(
+            text = ":",
+            style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.primary
+        )
+
+        OutlinedTextField(
+            value = secondsText,
+            onValueChange = { raw ->
+                val digits = raw.filter { it.isDigit() }.take(2)
+                onSecondsChange(digits)
+            },
+            label = { Text("Sec") },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.headlineSmall.copy(
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            ),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Number,
+                imeAction = ImeAction.Done
+            ),
+            keyboardActions = KeyboardActions(
+                onDone = { onDone() }
+            ),
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.weight(1f)
+        )
+
+        OutlinedButton(
+            onClick = {
+                focusManager.clearFocus()
+                onStepDelta(60)
+            },
+            shape = CircleShape,
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+        ) { Text("+1m", maxLines = 1) }
     }
 }
 

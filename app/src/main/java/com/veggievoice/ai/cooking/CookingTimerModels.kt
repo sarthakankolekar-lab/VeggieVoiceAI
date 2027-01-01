@@ -155,6 +155,84 @@ object CookingStepParser {
     }
 
     /**
+     * Always returns a realistic cooking duration for the timer UI — using any explicit
+     * duration in the step first, or inferring a sensible default for untimed Indian cooking steps.
+     */
+    fun inferSuggestedDuration(stepText: String): ParsedDuration {
+        extractDuration(stepText)?.let { return it }
+        val lower = stepText.lowercase(Locale.ROOT)
+        return when {
+            "crackle" in lower || "splutter" in lower || "temper" in lower || "tadka" in lower ||
+                "heat oil" in lower || "heat ghee" in lower || "तेल गरम" in lower || "फोडणी" in lower -> {
+                ParsedDuration(60, "Heat & temper")
+            }
+            ("masala" in lower || "spice" in lower || "turmeric" in lower || "chilli" in lower ||
+                "chili" in lower || "coriander powder" in lower || "garam masala" in lower ||
+                "मसाला" in lower || "मसाले" in lower || "हल्दी" in lower || "हळद" in lower ||
+                "तिखट" in lower || "मिर्च" in lower) &&
+                ("oil separates" in lower || "roast" in lower || "fry" in lower || "cook" in lower ||
+                    "bhun" in lower || "भून" in lower || "परत" in lower || "शिज" in lower) -> {
+                ParsedDuration(180, "Cook masala")
+            }
+            "masala" in lower || "spice" in lower || "turmeric" in lower || "chilli" in lower ||
+                "chili" in lower || "coriander powder" in lower || "garam masala" in lower ||
+                "salt" in lower || "seasoning" in lower || "मसाला" in lower || "मसाले" in lower ||
+                "हल्दी" in lower || "हळद" in lower || "तिखट" in lower || "मिर्च" in lower ||
+                "नमक" in lower || "मीठ" in lower -> {
+                ParsedDuration(60, "Add spices")
+            }
+            ("onion" in lower || "प्याज" in lower || "कांदा" in lower) &&
+                ("golden" in lower || "soft" in lower || "translucent" in lower || "saute" in lower ||
+                    "sauté" in lower || "brown" in lower || "fry" in lower || "भून" in lower || "परत" in lower) -> {
+                ParsedDuration(240, "Onions")
+            }
+            ("tomato" in lower || "टमाटर" in lower || "टोमॅटो" in lower) &&
+                ("soft" in lower || "mushy" in lower || "cook" in lower || "oil separates" in lower || "शिज" in lower) -> {
+                ParsedDuration(240, "Tomatoes")
+            }
+            "simmer" in lower || "boil" in lower || "cover and cook" in lower || "tender" in lower ||
+                "उबाल" in lower || "उकळ" in lower || "झाकून" in lower || "ढककर" in lower -> {
+                ParsedDuration(480, "Simmering")
+            }
+            "steam" in lower || "pressure" in lower || "whistle" in lower || "वाफ" in lower || "सीटी" in lower || "शिट्टी" in lower -> {
+                ParsedDuration(600, "Pressure / steam")
+            }
+            "wash" in lower || "peel" in lower || "chop" in lower || "cut" in lower || "slice" in lower ||
+                "dice" in lower || "grate" in lower || "काट" in lower || "चिर" in lower || "छील" in lower -> {
+                ParsedDuration(180, "Prep & chop")
+            }
+            "water" in lower || "पानी" in lower || "पाणी" in lower -> {
+                ParsedDuration(60, "Add water")
+            }
+            "garnish" in lower || "coriander leaves" in lower || "cilantro" in lower || "serve" in lower ||
+                "धनिया" in lower || "कोथिंबीर" in lower || "परोस" in lower -> {
+                ParsedDuration(60, "Finishing")
+            }
+            "mash" in lower || "mix" in lower || "stir" in lower || "rest" in lower || "put" in lower ||
+                "add" in lower || "मिला" in lower || "ढवळ" in lower || "टाक" in lower -> {
+                ParsedDuration(120, "Add & stir")
+            }
+            else -> ParsedDuration(180, "Cooking step")
+        }
+    }
+
+    /**
+     * Parses custom typed minutes & seconds input into total seconds (5..21600).
+     * Returns null when blank, non-numeric, under 5 seconds, or over 6 hours.
+     */
+    fun parseCustomDuration(minutesText: String, secondsText: String): Int? {
+        val minTrim = minutesText.trim()
+        val secTrim = secondsText.trim()
+        if (minTrim.isEmpty() && secTrim.isEmpty()) return null
+        val mins = if (minTrim.isEmpty()) 0 else minTrim.toIntOrNull() ?: return null
+        val secs = if (secTrim.isEmpty()) 0 else secTrim.toIntOrNull() ?: return null
+        if (mins < 0 || secs < 0) return null
+        val total = mins.toLong() * 60L + secs.toLong()
+        if (total < 5L || total > 6L * 3600L) return null
+        return total.toInt()
+    }
+
+    /**
      * Parses a spoken transcript into a structured live-cooking control command
      * or falls back to [LiveVoiceCommand.Question] for natural Gemini Q&A.
      */
