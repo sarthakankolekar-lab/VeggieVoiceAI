@@ -150,6 +150,7 @@ class RemoteRecipeRecommendationService(
                 val servings = ((obj["servings"] as? Number)?.toInt() ?: 2).coerceAtLeast(1)
                 val servingSuggestions = (obj["serving_suggestions"] as? String)?.trim().orEmpty()
                 val missingNote = (obj["missing_note"] as? String)?.trim().orEmpty()
+                val imageUrl = (obj["image_url"] as? String)?.trim()?.takeIf { it.isNotEmpty() }
                 val matched = toStringList(obj["matched_ingredients"])
                 val missing = toStringList(obj["missing_ingredients"])
 
@@ -168,7 +169,8 @@ class RemoteRecipeRecommendationService(
                     prepTimeMinutes = prepTime,
                     servingSuggestions = servingSuggestions,
                     optionalIngredients = optionalIngredients,
-                    missingNote = missingNote
+                    missingNote = missingNote,
+                    imageUrl = imageUrl
                 )
 
                 results.add(

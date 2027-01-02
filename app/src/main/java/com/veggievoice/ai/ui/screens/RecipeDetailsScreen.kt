@@ -5,21 +5,21 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
@@ -29,19 +29,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -52,8 +46,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -62,17 +59,13 @@ import com.veggievoice.ai.R
 import com.veggievoice.ai.audio.WavAudioRecorder
 import com.veggievoice.ai.data.model.Recipe
 import com.veggievoice.ai.data.repository.ConversationMessage
-import com.veggievoice.ai.data.repository.LocalRecipeMatcher
 import com.veggievoice.ai.ui.components.AssistantStatusBadge
-import com.veggievoice.ai.ui.components.CookingTimeBadge
-import com.veggievoice.ai.ui.components.DifficultyBadge
 import com.veggievoice.ai.ui.components.DishIllustration
 import com.veggievoice.ai.ui.components.SpeechPlaybackControls
 import com.veggievoice.ai.viewmodel.VeggieVoiceUiState
 import kotlinx.coroutines.launch
 import java.io.File
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun RecipeDetailsScreen(
     recipe: Recipe?,
@@ -85,532 +78,653 @@ fun RecipeDetailsScreen(
     onRecipeRecordingStarted: () -> Unit,
     onMicrophonePermissionDenied: () -> Unit,
     onRecipeRecordingError: (String) -> Unit,
-    onRecipeAudioRecorded: (File?) -> Unit,
+    onRecipeAudioRecorded: (File) -> Unit,
     onPlaySpeech: (String) -> Unit,
     onPauseSpeech: () -> Unit,
     onResumeSpeech: () -> Unit,
     onStopSpeech: () -> Unit,
-    onStartLiveCooking: () -> Unit = {},
-    onRecordingCancelled: () -> Unit = {},
+    onStartLiveCooking: () -> Unit,
+    onRecordingCancelled: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val audioRecorder = remember(context) { WavAudioRecorder(context) }
+    val recorder = remember(context) { WavAudioRecorder(context) }
     var typedQuestion by rememberSaveable { mutableStateOf("") }
 
-    DisposableEffect(audioRecorder) {
+    DisposableEffect(recorder) {
         onDispose {
-            audioRecorder.cancelRecording()
-            onRecordingCancelled()
+            if (recorder.isRecording) {
+                onRecordingCancelled()
+            }
+            recorder.cancelRecording()
         }
     }
 
-    fun beginRecording() {
-        val started = audioRecorder.startRecording()
+    fun startRecording() {
+        val started = recorder.startRecording()
         if (started) {
             onRecipeRecordingStarted()
         } else {
-            onRecipeRecordingError("Could not initialize microphone recording on this device.")
+            onRecipeRecordingError("Could not start microphone recording.")
         }
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        if (granted) beginRecording() else onMicrophonePermissionDenied()
+    fun stopRecording() {
+        coroutineScope.launch {
+            val wavFile = recorder.stopRecording()
+            if (wavFile != null) {
+                onRecipeAudioRecorded(wavFile)
+            } else {
+                onRecipeRecordingError("No audio captured. Tap the mic and ask your question.")
+            }
+        }
     }
 
-    fun onQuestionMicClick() {
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) startRecording() else onMicrophonePermissionDenied()
+    }
+
+    fun handleQuestionMicClick() {
         if (uiState.isTranscribingQuestion || uiState.isAnsweringFollowUp) return
         if (uiState.isRecordingQuestion) {
-            coroutineScope.launch {
-                onRecipeAudioRecorded(audioRecorder.stopRecording())
-            }
+            stopRecording()
         } else {
-            val hasPermission = ContextCompat.checkSelfPermission(
+            val granted = ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
-            if (hasPermission) beginRecording() else permissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            if (granted) startRecording() else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
-    Scaffold(
-        modifier = modifier.fillMaxSize(),
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = recipe?.name ?: "Recipe Details",
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(
-                            painter = painterResource(id = R.drawable.ic_arrow_back),
-                            contentDescription = "Back"
-                        )
-                    }
-                },
-                actions = {
-                    if (recipe != null) {
-                        IconButton(onClick = { onToggleSave(recipe.id) }) {
-                            Icon(
-                                painter = painterResource(
-                                    id = if (isSaved) R.drawable.ic_bookmark_filled else R.drawable.ic_bookmark_outline
-                                ),
-                                contentDescription = if (isSaved) "Remove from saved" else "Save recipe",
-                                tint = if (isSaved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background
-                )
-            )
-        }
-    ) { innerPadding ->
-        if (recipe == null) {
-            Box(
-                modifier = Modifier
-                    .padding(innerPadding)
-                    .fillMaxSize(),
-                contentAlignment = Alignment.Center
+    if (recipe == null) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Recipe not found.",
-                    style = MaterialTheme.typography.bodyLarge
+                    text = "Recipe not found",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground
                 )
+                Button(onClick = onBack) {
+                    Text("Go Back")
+                }
             }
-            return@Scaffold
+        }
+        return
+    }
+
+    val isExplainingThisRecipe = uiState.isExplainingRecipe
+    val currentExplanation = uiState.currentRecipeExplanation
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .navigationBarsPadding(),
+        contentPadding = PaddingValues(bottom = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+    ) {
+        // 1. Edge-to-edge 320dp Dish Hero Photo with floating Back/Save & bottom 28dp rounded sheet cap
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(320.dp)
+            ) {
+                DishIllustration(
+                    visualType = recipe.visualType,
+                    contentDescription = recipe.name,
+                    recipeId = recipe.id,
+                    recipeName = recipe.name,
+                    imageUrl = recipe.imageUrl,
+                    iconSize = 96.dp,
+                    cornerRadius = 0.dp,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // Top gradient scrim so back & heart pills pop against light photos
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(120.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                0.0f to Color(0x88000000),
+                                1.0f to Color.Transparent
+                            )
+                        )
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        shadowElevation = 3.dp,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        IconButton(onClick = onBack, modifier = Modifier.fillMaxSize()) {
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_arrow_back),
+                                contentDescription = "Back",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                        shadowElevation = 3.dp,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        IconButton(
+                            onClick = { onToggleSave(recipe.id) },
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            Icon(
+                                painter = painterResource(
+                                    id = if (isSaved) R.drawable.ic_heart_filled else R.drawable.ic_heart_outline
+                                ),
+                                contentDescription = if (isSaved) "Remove from saved" else "Save recipe",
+                                tint = if (isSaved) Color(0xFFE53935) else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Bottom rounded sheet cap with drag pill
+                Surface(
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                    color = MaterialTheme.colorScheme.background,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(30.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .width(42.dp)
+                                .height(4.dp)
+                                .background(
+                                    color = MaterialTheme.colorScheme.outlineVariant,
+                                    shape = RoundedCornerShape(50)
+                                )
+                        )
+                    }
+                }
+            }
         }
 
-        val normalizedUserIngredients = uiState.ingredients.map {
-            LocalRecipeMatcher.normalizeIngredient(it)
-        }.filter { it.isNotBlank() }
-
-        Box(
-            modifier = Modifier
-                .padding(innerPadding)
-                .fillMaxSize(),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            LazyColumn(
+        // 2. Dish Title, Category Pill & Description
+        item {
+            Column(
                 modifier = Modifier
-                    .widthIn(max = 680.dp)
-                    .fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(18.dp)
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Hero illustration and metadata
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(24.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            DishIllustration(
-                                visualType = recipe.visualType,
-                                contentDescription = recipe.name,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(170.dp),
-                                iconSize = 112.dp,
-                                cornerRadius = 18.dp
-                            )
-
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = recipe.name,
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = recipe.description,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                if (recipe.prepTimeMinutes > 0) {
-                                    PrepTimeBadge(minutes = recipe.prepTimeMinutes)
-                                }
-                                CookingTimeBadge(minutes = recipe.cookingTimeMinutes)
-                                DifficultyBadge(difficulty = recipe.difficulty)
-                                ServingsBadge(servings = recipe.servings)
-                            }
-
-                            if (recipe.missingNote.isNotBlank()) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.tertiaryContainer,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = recipe.missingNote,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                    )
-                                }
-                            }
-
-                            Button(
-                                onClick = onStartLiveCooking,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(54.dp),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary
-                                )
-                            ) {
-                                Icon(
-                                    painter = painterResource(id = R.drawable.ic_play),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = if (
-                                        uiState.liveCooking.isActive &&
-                                        uiState.liveCooking.recipe?.id == recipe.id &&
-                                        !uiState.liveCooking.isCompleted
-                                    ) {
-                                        "Resume Live Cooking"
-                                    } else {
-                                        "Start Live Cooking"
-                                    },
-                                    style = MaterialTheme.typography.titleMedium
-                                )
-                            }
-
-                            FilledTonalButton(
-                                onClick = onExplainRecipe,
-                                enabled = !uiState.isExplainingRecipe,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(50.dp),
-                                shape = RoundedCornerShape(14.dp)
-                            ) {
-                                if (uiState.isExplainingRecipe) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onSecondaryContainer
-                                    )
-                                } else {
-                                    Icon(
-                                        painter = painterResource(id = R.drawable.ic_sparkles),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = if (uiState.isExplainingRecipe) {
-                                        "Preparing Explanation..."
-                                    } else {
-                                        "Explain This Recipe"
-                                    }
-                                )
-                            }
-
-                            if (isSaved) {
-                                OutlinedButton(
-                                    onClick = { onToggleSave(recipe.id) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(14.dp)
-                                ) {
-                                    Icon(
-                                        painter = painterResource(id = R.drawable.ic_bookmark_filled),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Saved in Cookbook")
-                                }
-                            } else {
-                                OutlinedButton(
-                                    onClick = { onToggleSave(recipe.id) },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(14.dp)
-                                ) {
-                                    Icon(
-                                        painter = painterResource(id = R.drawable.ic_bookmark_outline),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Save Recipe")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // AI spoken explanation card
-                if (!uiState.currentRecipeExplanation.isNullOrBlank()) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Voice Recipe Guide",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                    AssistantStatusBadge(status = uiState.recipeAssistantStatus)
-                                }
-                                Text(
-                                    text = uiState.currentRecipeExplanation,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                                SpeechPlaybackControls(
-                                    textToSpeak = uiState.currentRecipeExplanation,
-                                    ttsState = uiState.ttsState,
-                                    activeSpeechText = uiState.activeSpeechText,
-                                    onPlay = onPlaySpeech,
-                                    onPause = onPauseSpeech,
-                                    onResume = onResumeSpeech,
-                                    onStop = onStopSpeech,
-                                    languageNotice = uiState.ttsLanguageNotice
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Conversational follow-up assistant card
-                item {
-                    RecipeVoiceAssistantCard(
-                        recipeName = recipe.name,
-                        uiState = uiState,
-                        typedQuestion = typedQuestion,
-                        onTypedQuestionChange = { typedQuestion = it },
-                        onSendTypedQuestion = {
-                            val q = typedQuestion.trim()
-                            if (q.isNotEmpty()) {
-                                typedQuestion = ""
-                                onAskQuestion(q)
-                            }
-                        },
-                        onMicClick = ::onQuestionMicClick,
-                        onPlaySpeech = onPlaySpeech,
-                        onPauseSpeech = onPauseSpeech,
-                        onResumeSpeech = onResumeSpeech,
-                        onStopSpeech = onStopSpeech
-                    )
-                }
-
-                // Ingredients section
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Text(
-                                text = "Ingredients",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-
-                            recipe.ingredients.forEachIndexed { index, ingredient ->
-                                val normalizedTarget = LocalRecipeMatcher.normalizeIngredient(ingredient.name)
-                                val hasIngredient = normalizedUserIngredients.any { userItem ->
-                                    userItem == normalizedTarget ||
-                                        normalizedTarget.contains(userItem) ||
-                                        userItem.contains(normalizedTarget)
-                                }
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        if (hasIngredient) {
-                                            Icon(
-                                                painter = painterResource(id = R.drawable.ic_check),
-                                                contentDescription = "Available",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                        Text(
-                                            text = ingredient.name,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                    Text(
-                                        text = ingredient.quantity,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-
-                                if (index < recipe.ingredients.lastIndex) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                                }
-                            }
-
-                            if (recipe.optionalIngredients.isNotEmpty()) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                                Text(
-                                    text = "Optional Ingredients (only if available)",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                recipe.optionalIngredients.forEach { optional ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = optional.name,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Text(
-                                            text = optional.quantity,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Preparation steps section
-                item {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
                     Text(
-                        text = "Preparation Steps",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onBackground
+                        text = "${recipe.category} · Vegetarian",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                     )
                 }
 
-                itemsIndexed(recipe.steps) { index, step ->
-                    val isCurrentStep = index == uiState.currentStepIndex && uiState.recipeConversation.isNotEmpty()
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = if (isCurrentStep) {
-                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f)
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        },
-                        border = BorderStroke(
-                            width = if (isCurrentStep) 1.5.dp else 1.dp,
-                            color = if (isCurrentStep) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                Text(
+                    text = recipe.name,
+                    style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+
+                Text(
+                    text = recipe.description,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        // 3. Two Tinted Side-by-Side Metric Cards (Green Time + Warm Difficulty/Servings)
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_clock),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${recipe.cookingTimeMinutes} Min",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
                         )
+                        Text(
+                            text = if (recipe.prepTimeMinutes > 0) "Prep ${recipe.prepTimeMinutes}m" else "Cooking Time",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                Surface(
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.72f)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_flame),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onTertiary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "${recipe.difficulty.label} · ${recipe.servings} Serv.",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Vegetarian Dish",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. Primary Action Buttons: Start Live Cooking + Explain This Recipe
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Button(
+                    onClick = onStartLiveCooking,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                ) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_mic),
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Start Hands-Free Live Cooking",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+
+                FilledTonalButton(
+                    onClick = onExplainRecipe,
+                    enabled = !isExplainingThisRecipe,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    if (isExplainingThisRecipe) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Preparing Voice Explanation...")
+                    } else {
+                        Icon(
+                            painter = painterResource(id = R.drawable.ic_volume_up),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Explain This Recipe (${uiState.currentLanguageName})")
+                    }
+                }
+            }
+        }
+
+        // 5. Missing Note Banner (if any)
+        if (recipe.missingNote.isNotBlank()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                ) {
+                    Text(
+                        text = recipe.missingNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+        }
+
+        // 6. Voice Recipe Guide Output Card
+        if (!currentExplanation.isNullOrBlank()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalAlignment = Alignment.Top
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.size(30.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Text(
-                                        text = "${index + 1}",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                }
+                            Icon(
+                                painter = painterResource(id = R.drawable.ic_sparkles),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Voice Recipe Guide",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                        Text(
+                            text = currentExplanation,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        SpeechPlaybackControls(
+                            textToSpeak = currentExplanation,
+                            ttsState = uiState.ttsState,
+                            activeSpeechText = uiState.activeSpeechText,
+                            onPlay = onPlaySpeech,
+                            onPause = onPauseSpeech,
+                            onResume = onResumeSpeech,
+                            onStop = onStopSpeech,
+                            languageNotice = uiState.ttsLanguageNotice
+                        )
+                    }
+                }
+            }
+        }
+
+        // 7. Ingredients Section (Green bullet / check indicators)
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Ingredients",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    recipe.ingredients.forEach { ing ->
+                        val haveIngredient = uiState.ingredients.any { userIng ->
+                            ing.name.contains(userIng, ignoreCase = true) ||
+                                userIng.contains(ing.name, ignoreCase = true)
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (haveIngredient) {
+                                Icon(
+                                    painter = painterResource(id = R.drawable.ic_check),
+                                    contentDescription = "Available",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(9.dp)
+                                        .background(MaterialTheme.colorScheme.primary, CircleShape)
+                                )
                             }
                             Text(
-                                text = step,
-                                style = MaterialTheme.typography.bodyLarge,
+                                text = ing.name,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                 color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f)
                             )
+                            Text(
+                                text = ing.quantity,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
-                }
 
-                if (recipe.servingSuggestions.isNotBlank()) {
-                    item {
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    if (recipe.optionalIngredients.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Optional Ingredients",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        recipe.optionalIngredients.forEach { opt ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text(
-                                    text = "Serving Suggestions",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .background(MaterialTheme.colorScheme.outline, CircleShape)
                                 )
                                 Text(
-                                    text = recipe.servingSuggestions,
-                                    style = MaterialTheme.typography.bodyMedium,
+                                    text = opt.name,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = opt.quantity,
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
                     }
                 }
+            }
+        }
 
-                item {
-                    Spacer(modifier = Modifier.height(12.dp))
+        // 8. Preparation Steps Heading
+        item {
+            Text(
+                text = "Preparation Steps",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.padding(horizontal = 20.dp)
+            )
+        }
+
+        itemsIndexed(recipe.steps) { index, step ->
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "${index + 1}",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        }
+                    }
+                    Text(
+                        text = step,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
+            }
+        }
+
+        // 9. Serving Suggestions (if provided)
+        if (recipe.servingSuggestions.isNotBlank()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Serving Suggestions",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = recipe.servingSuggestions,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // 10. Ask Follow-Up Questions While Cooking Card
+        item {
+            Box(modifier = Modifier.padding(horizontal = 20.dp)) {
+                RecipeVoiceAssistantCard(
+                    recipeName = recipe.name,
+                    uiState = uiState,
+                    typedQuestion = typedQuestion,
+                    onTypedQuestionChange = { typedQuestion = it },
+                    onSendTypedQuestion = {
+                        val cleaned = typedQuestion.trim()
+                        if (cleaned.isNotEmpty()) {
+                            typedQuestion = ""
+                            onAskQuestion(cleaned)
+                        }
+                    },
+                    onMicClick = ::handleQuestionMicClick,
+                    onPlaySpeech = onPlaySpeech,
+                    onPauseSpeech = onPauseSpeech,
+                    onResumeSpeech = onResumeSpeech,
+                    onStopSpeech = onStopSpeech
+                )
             }
         }
     }
@@ -652,7 +766,7 @@ private fun RecipeVoiceAssistantCard(
             ) {
                 Text(
                     text = "Ask While Cooking",
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
@@ -681,12 +795,12 @@ private fun RecipeVoiceAssistantCard(
                     } else {
                         MaterialTheme.colorScheme.primary
                     },
-                    modifier = Modifier.size(64.dp)
+                    modifier = Modifier.size(56.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         if (isBusy) {
                             CircularProgressIndicator(
-                                modifier = Modifier.size(26.dp),
+                                modifier = Modifier.size(24.dp),
                                 strokeWidth = 2.5.dp,
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
@@ -701,7 +815,7 @@ private fun RecipeVoiceAssistantCard(
                                 } else {
                                     MaterialTheme.colorScheme.onPrimary
                                 },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(24.dp)
                             )
                         }
                     }
@@ -717,7 +831,7 @@ private fun RecipeVoiceAssistantCard(
                             isBusy -> uiState.recipeVoiceStatus ?: "Processing your question..."
                             else -> "Tap mic to ask a question"
                         },
-                        style = MaterialTheme.typography.titleMedium,
+                        style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     if (!uiState.lastRecipeQuestion.isNullOrBlank()) {
@@ -747,7 +861,6 @@ private fun RecipeVoiceAssistantCard(
                 }
             }
 
-            // Recent Q&A messages (excluding duplicate display of the very first long explanation)
             val qaMessages = uiState.recipeConversation.filterNot {
                 it.role == "assistant" && it.text == uiState.currentRecipeExplanation
             }
@@ -766,7 +879,6 @@ private fun RecipeVoiceAssistantCard(
                 }
             }
 
-            // Optional text question fallback
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -785,7 +897,7 @@ private fun RecipeVoiceAssistantCard(
                 FilledTonalButton(
                     onClick = onSendTypedQuestion,
                     enabled = !isBusy && typedQuestion.isNotBlank(),
-                    modifier = Modifier.height(54.dp),
+                    modifier = Modifier.height(52.dp),
                     shape = RoundedCornerShape(14.dp)
                 ) {
                     Text("Ask")
@@ -848,47 +960,6 @@ private fun ConversationBubble(
                     languageNotice = uiState.ttsLanguageNotice
                 )
             }
-        }
-    }
-}
-
-@Composable
-private fun PrepTimeBadge(minutes: Int) {
-    Surface(
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceVariant
-    ) {
-        Text(
-            text = "Prep $minutes min",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-        )
-    }
-}
-
-@Composable
-private fun ServingsBadge(servings: Int) {
-    Surface(
-        shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceVariant
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(
-                painter = painterResource(id = R.drawable.ic_servings),
-                contentDescription = null,
-                modifier = Modifier.size(14.dp),
-                tint = MaterialTheme.colorScheme.primary
-            )
-            Text(
-                text = "$servings servings",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }

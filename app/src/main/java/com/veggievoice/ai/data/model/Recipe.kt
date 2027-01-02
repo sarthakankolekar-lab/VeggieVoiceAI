@@ -30,5 +30,6 @@ data class Recipe(
     val prepTimeMinutes: Int = 0,
     val servingSuggestions: String = "",
     val optionalIngredients: List<RecipeIngredient> = emptyList(),
-    val missingNote: String = ""
+    val missingNote: String = "",
+    val imageUrl: String? = null
 )

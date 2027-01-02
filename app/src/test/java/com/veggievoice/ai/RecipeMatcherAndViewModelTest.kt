@@ -275,4 +275,58 @@ class RecipeMatcherAndViewModelTest {
         assertNotNull(vm.uiState.value.fallbackMessage)
         assertTrue(vm.uiState.value.searchResults.isNotEmpty())
     }
+
+    @Test
+    fun `discover catalog includes aloo paratha and masala maggi and updates category`() {
+        val vm = createViewModel()
+        val names = vm.uiState.value.allRecipes.map { it.name }
+        assertTrue(names.contains("Aloo Paratha"))
+        assertTrue(names.contains("Masala Maggi"))
+
+        assertEquals("All", vm.uiState.value.selectedCategory)
+        vm.selectCategory("Breakfast")
+        assertEquals("Breakfast", vm.uiState.value.selectedCategory)
+    }
+
+    @Test
+    fun `submitSearchQuery routes direct dish request to assistant and finds recipe offline`() {
+        val vm = createViewModel()
+        vm.onIngredientInputChanged("I want to prepare aloo paratha")
+
+        val navigatedDirectly = vm.submitSearchQuery()
+        assertFalse(navigatedDirectly)
+        assertTrue(vm.uiState.value.searchResults.any { it.recipe.name == "Aloo Paratha" })
+        assertTrue((vm.uiState.value.assistantReply ?: "").contains("Aloo Paratha"))
+        assertNull(vm.uiState.value.inputError)
+    }
+
+    @Test
+    fun `remote recipe parser preserves optional image_url field`() {
+        val json = """
+            {
+              "recommendations": [
+                {
+                  "id": "wiki_poha",
+                  "name": "Kanda Poha",
+                  "description": "Flattened rice cooked with onions and mustard seeds.",
+                  "cooking_time_minutes": 15,
+                  "difficulty": "Easy",
+                  "servings": 2,
+                  "image_url": "https://upload.wikimedia.org/wikipedia/commons/example/poha.jpg",
+                  "ingredients": [{"name": "Poha", "quantity": "1 cup"}],
+                  "steps": ["Rinse poha and saute with onions."],
+                  "matched_ingredients": ["Onion"],
+                  "missing_ingredients": ["Poha"]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = RemoteRecipeRecommendationService.parseRecommendationsJson(json)
+        assertEquals(1, parsed.size)
+        assertEquals(
+            "https://upload.wikimedia.org/wikipedia/commons/example/poha.jpg",
+            parsed.first().recipe.imageUrl
+        )
+    }
 }

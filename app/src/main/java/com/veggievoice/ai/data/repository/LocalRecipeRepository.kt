@@ -12,6 +12,61 @@ class LocalRecipeRepository : RecipeRepository {
 
     private val recipes: List<Recipe> = listOf(
         Recipe(
+            id = "aloo_paratha",
+            name = "Aloo Paratha",
+            description = "Golden pan-roasted whole wheat flatbread stuffed with spiced mashed potatoes and fresh coriander.",
+            ingredients = listOf(
+                RecipeIngredient("Whole wheat flour", "2 cups"),
+                RecipeIngredient("Potato", "3 medium, boiled & mashed"),
+                RecipeIngredient("Green Chilli", "1, finely chopped"),
+                RecipeIngredient("Coriander Leaves", "2 tbsp, chopped"),
+                RecipeIngredient("Cumin Seeds", "1/2 tsp"),
+                RecipeIngredient("Garam Masala", "1/2 tsp"),
+                RecipeIngredient("Salt", "to taste")
+            ),
+            steps = listOf(
+                "Knead whole wheat flour with salt and water into a soft dough and rest for 10 minutes.",
+                "Mash boiled potatoes with green chilli, coriander, cumin, garam masala, and salt.",
+                "Stuff the potato mixture inside dough balls, seal, and roll gently into round parathas.",
+                "Roast on a hot tawa on medium heat with ghee or oil until golden crisp on both sides."
+            ),
+            cookingTimeMinutes = 25,
+            difficulty = Difficulty.MEDIUM,
+            servings = 3,
+            category = "Breakfast",
+            visualType = DishVisualType.BREAKFAST,
+            isPopular = true,
+            prepTimeMinutes = 10,
+            servingSuggestions = "Serve hot with melting butter, fresh curd, and mango pickle."
+        ),
+        Recipe(
+            id = "masala_maggi",
+            name = "Masala Maggi",
+            description = "Steaming street-style vegetable masala noodles tossed with onions, tomatoes, peas, and carrots.",
+            ingredients = listOf(
+                RecipeIngredient("Maggi noodles", "1 packet (with tastemaker)"),
+                RecipeIngredient("Onion", "1 small, finely chopped"),
+                RecipeIngredient("Tomato", "1 small, finely chopped"),
+                RecipeIngredient("Green Peas", "1/4 cup"),
+                RecipeIngredient("Carrot", "2 tbsp, finely diced"),
+                RecipeIngredient("Water", "1.5 cups")
+            ),
+            steps = listOf(
+                "Heat oil or butter in a pan on medium heat and saute chopped onions for 1 minute.",
+                "Add tomatoes, carrots, and green peas and cook for 2 minutes until lightly tender.",
+                "Pour 1.5 cups water and add the Maggi tastemaker masala; bring to a boil.",
+                "Add Maggi noodles and cook for 2 to 3 minutes until noodles absorb the masala."
+            ),
+            cookingTimeMinutes = 10,
+            difficulty = Difficulty.EASY,
+            servings = 1,
+            category = "Snacks",
+            visualType = DishVisualType.STIR_FRY,
+            isPopular = true,
+            prepTimeMinutes = 4,
+            servingSuggestions = "Serve piping hot right away."
+        ),
+        Recipe(
             id = "aloo_tamatar",
             name = "Aloo Tamatar",
             description = "Comforting homestyle potato and tomato curry tempered with cumin and aromatic spices.",

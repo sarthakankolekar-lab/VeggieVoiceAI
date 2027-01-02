@@ -17,7 +17,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import com.veggievoice.ai.R
@@ -28,6 +31,7 @@ import com.veggievoice.ai.ui.screens.LiveCookingScreen
 import com.veggievoice.ai.ui.screens.RecipeDetailsScreen
 import com.veggievoice.ai.ui.screens.RecipeResultsScreen
 import com.veggievoice.ai.ui.screens.SavedRecipesScreen
+import com.veggievoice.ai.ui.screens.WelcomeHeroScreen
 import com.veggievoice.ai.viewmodel.VeggieVoiceViewModel
 
 @Composable
@@ -36,8 +40,17 @@ fun VeggieVoiceApp(
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsState()
+    var showWelcome by rememberSaveable { mutableStateOf(true) }
     val backStack = remember { mutableStateListOf<AppScreen>(AppScreen.Home) }
     val currentScreen = backStack.lastOrNull() ?: AppScreen.Home
+
+    if (showWelcome) {
+        WelcomeHeroScreen(
+            onGetStarted = { showWelcome = false },
+            modifier = modifier
+        )
+        return
+    }
 
     fun navigateTo(screen: AppScreen) {
         if (backStack.lastOrNull() != screen) {
@@ -133,6 +146,12 @@ fun VeggieVoiceApp(
                     onRemovePreference = viewModel::removePreference,
                     onClearIngredients = viewModel::clearAllIngredients,
                     onSelectCookingTime = viewModel::selectCookingTime,
+                    onSelectCategory = viewModel::selectCategory,
+                    onSubmitSearchQuery = {
+                        if (viewModel.submitSearchQuery(onRecommendationsReady = { navigateTo(AppScreen.Results) })) {
+                            navigateTo(AppScreen.Results)
+                        }
+                    },
                     onFindRecipes = {
                         if (viewModel.findRecipes()) {
                             navigateTo(AppScreen.Results)
@@ -142,6 +161,8 @@ fun VeggieVoiceApp(
                         viewModel.openRecipeDetails(recipeId)
                         navigateTo(AppScreen.Details(recipeId))
                     },
+                    onToggleSave = viewModel::toggleSaveRecipe,
+                    onReopenWelcome = { showWelcome = true },
                     onRecordingStarted = viewModel::onRecordingStarted,
                     onMicrophonePermissionDenied = viewModel::onMicrophonePermissionDenied,
                     onRecordingError = viewModel::onRecordingError,
@@ -178,6 +199,9 @@ fun VeggieVoiceApp(
                     onAudioRecorded = { audioFile ->
                         viewModel.transcribeRecordedAudio(audioFile = audioFile)
                     },
+                    onSubmitFollowUp = { text ->
+                        viewModel.submitAssistantMessage(message = text)
+                    },
                     onPlaySpeech = viewModel::playSpeech,
                     onPauseSpeech = viewModel::pauseSpeech,
                     onResumeSpeech = viewModel::resumeSpeech,
@@ -211,8 +235,7 @@ fun VeggieVoiceApp(
                             navigateTo(AppScreen.LiveCooking(recipe.id))
                         }
                     },
-                    onRecordingCancelled = viewModel::onRecordingCancelled,
-                    modifier = Modifier.padding(innerPadding)
+                    onRecordingCancelled = viewModel::onRecordingCancelled
                 )
             }
 

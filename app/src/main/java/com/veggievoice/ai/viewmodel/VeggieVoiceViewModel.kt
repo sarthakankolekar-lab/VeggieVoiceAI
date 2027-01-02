@@ -86,7 +86,9 @@ data class VeggieVoiceUiState(
     val inputError: String? = null,
     val selectedCookingTime: Int = 30,
     val cookingTimeOptions: List<Int> = listOf(15, 20, 30, 45, 60),
+    val allRecipes: List<Recipe> = emptyList(),
     val popularRecipes: List<Recipe> = emptyList(),
+    val selectedCategory: String = "All",
     val searchResults: List<RecipeMatch> = emptyList(),
     val lastSearchedIngredients: List<String> = emptyList(),
     val lastSearchedTime: Int = 30,
@@ -182,6 +184,7 @@ class VeggieVoiceViewModel(
 
     private val _uiState = MutableStateFlow(
         VeggieVoiceUiState(
+            allRecipes = recipeRepository.getAllRecipes(),
             popularRecipes = recipeRepository.getPopularRecipes()
         )
     )
@@ -563,6 +566,39 @@ class VeggieVoiceViewModel(
         )
 
         if (parsed.ingredients.isEmpty()) {
+            val lowerTranscript = transcript.lowercase()
+            val directDishMatch = recipeRepository.getAllRecipes().firstOrNull { recipe ->
+                val recipeNameLower = recipe.name.lowercase()
+                lowerTranscript.contains(recipeNameLower) ||
+                    recipeNameLower.split(" ").count { it.length >= 4 && lowerTranscript.contains(it) } >= 2
+            }
+            if (directDishMatch != null) {
+                val neededList = directDishMatch.ingredients.joinToString(", ") { it.name }
+                val reply = "To make ${directDishMatch.name}, we need: $neededList. What ingredients do you have right now so I can guide you step by step?"
+                val match = RecipeMatch(
+                    recipe = directDishMatch,
+                    matchedIngredients = emptyList(),
+                    missingIngredients = directDishMatch.ingredients.map { it.name }
+                )
+                val newHistory = (updatedHistoryWithUser + ConversationMessage("assistant", reply)).takeLast(20)
+                _uiState.update { state ->
+                    state.copy(
+                        isUnderstandingRequest = false,
+                        isSearchingRecipes = false,
+                        excludedIngredients = parsed.excludedIngredients,
+                        preferences = parsed.preferences,
+                        selectedCookingTime = parsed.cookingTimeMinutes,
+                        searchResults = listOf(match),
+                        assistantReply = reply,
+                        voiceStatusMessage = null,
+                        conversationHistory = newHistory,
+                        inputError = null
+                    )
+                }
+                speechController?.speak(reply, preDetected.ttsLocaleTag)
+                return
+            }
+
             val reply = when (preDetected.code) {
                 "hi" -> "मुझे आपकी बात सुनाई दी, लेकिन सामग्री स्पष्ट नहीं हुई। कृपया बोलें, जैसे: मेरे पास आलू, टमाटर और प्याज हैं।"
                 "mr" -> "तुमचे बोलणे ऐकू आले, पण साहित्य समजले नाही. कृपया म्हणा: माझ्याकडे बटाटा आणि कांदा आहे."
@@ -800,6 +836,60 @@ class VeggieVoiceViewModel(
 
     fun selectCookingTime(minutes: Int) {
         _uiState.update { it.copy(selectedCookingTime = minutes) }
+    }
+
+    fun selectCategory(category: String) {
+        _uiState.update { it.copy(selectedCategory = category) }
+    }
+
+    /**
+     * Routes the unified Discover search bar: natural-language questions, meal-category prompts,
+     * and dish requests ("I want to prepare aloo paratha", "Evening recipes") go through the
+     * conversational assistant, while ingredient lists and added pantry chips run recipe matching.
+     */
+    fun isConversationalOrDishQuery(raw: String): Boolean {
+        val cleaned = raw.trim().lowercase()
+        if (cleaned.isEmpty()) return false
+        if (cleaned.contains(",")) return false
+        val keywords = listOf(
+            "how", "make", "prepare", "cook", "want", "recipe", "recipes",
+            "evening", "breakfast", "lunch", "dinner", "snack", "snacks",
+            "quick", "without", "suggest", "idea", "what", "kaise", "banana",
+            "banau", "banani", "chahiye", "mere paas", "i have"
+        )
+        if (keywords.any { kw -> Regex("\\b${Regex.escape(kw)}\\b").containsMatchIn(cleaned) }) {
+            return true
+        }
+        val dishMatch = recipeRepository.getAllRecipes().any { recipe ->
+            val dishLower = recipe.name.lowercase()
+            cleaned.contains(dishLower) || dishLower.contains(cleaned)
+        }
+        if (dishMatch) return true
+        // Single dish/question phrase with >= 2 space-separated words and no commas
+        return cleaned.split(Regex("\\s+")).size >= 2
+    }
+
+    fun submitSearchQuery(onRecommendationsReady: (() -> Unit)? = null): Boolean {
+        val state = _uiState.value
+        val rawInput = state.ingredientInput.trim()
+
+        if (rawInput.isNotEmpty() && isConversationalOrDishQuery(rawInput) && state.ingredients.isEmpty()) {
+            _uiState.update { it.copy(ingredientInput = "", inputError = null) }
+            submitAssistantMessage(
+                message = rawInput,
+                onRecommendationsReady = onRecommendationsReady
+            )
+            return false
+        }
+
+        if (rawInput.isEmpty() && state.ingredients.isEmpty()) {
+            _uiState.update {
+                it.copy(inputError = "Search a dish, ask a question, or add ingredients first")
+            }
+            return false
+        }
+
+        return findRecipes()
     }
 
     /**
