@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -65,6 +66,7 @@ class RecommendedRecipeItem(BaseModel):
     missing_note: str = Field(default="")
     matched_ingredients: list[str] = Field(default_factory=list)
     missing_ingredients: list[str] = Field(default_factory=list)
+    image_url: Optional[str] = Field(default=None)
 
 
 class GeminiRecommendationPayload(BaseModel):
@@ -231,12 +233,19 @@ _NON_VEG_TERMS = (
     "shrimp",
     "egg",
     "lamb",
+    "duck",
+    "turkey",
+    "goat",
+    "goose",
     "bacon",
     "ham",
+    "sausage",
+    "pepperoni",
     "tuna",
     "salmon",
     "crab",
     "lobster",
+    "squid",
     "meat",
     "keema",
     "gelatin",
@@ -287,6 +296,24 @@ _INGREDIENT_ALIASES = {
     "sooji": "rava",
     "suji": "rava",
     "semolina": "rava",
+    "atta": "wheat flour",
+    "whole wheat flour": "wheat flour",
+    "gehun ka atta": "wheat flour",
+    "maida": "all purpose flour",
+    "besan": "gram flour",
+    "chawal": "rice",
+    "basmati rice": "rice",
+    "poha": "flattened rice",
+    "gajar": "carrot",
+    "baingan": "brinjal",
+    "eggplant": "brinjal",
+    "chole": "chickpeas",
+    "chana": "chickpeas",
+    "rajma": "kidney beans",
+    "pav": "bread roll",
+    "pav buns": "bread roll",
+    "maggi": "noodles",
+    "maggi noodles": "noodles",
     # Hindi (Devanagari)
     "आलू": "potato",
     "आलु": "potato",
@@ -698,6 +725,8 @@ def _sanitize_and_validate_recipes(
     max_time_minutes: int,
     excluded_ingredients: Optional[list[str]] = None,
     lang_code: str = "en",
+    require_ingredient_match: bool = True,
+    mark_unprovided_as_optional: bool = True,
 ) -> list[RecommendedRecipeItem]:
     """
     Deterministically enforces:
@@ -705,7 +734,8 @@ def _sanitize_and_validate_recipes(
     - strict max cooking time limit
     - excluded ingredients respected
     - NEVER claims unprovided pantry staples (oil, turmeric, cumin, ginger, garlic, etc.)
-      are available; moves/marks unprovided extras as optional and lists them in missing_ingredients.
+      are available; moves/marks unprovided extras as optional and lists them in missing_ingredients
+      when recommending from user-provided ingredients.
     """
     provided_norms = {
         norm
@@ -763,6 +793,14 @@ def _sanitize_and_validate_recipes(
         matched_seen: set[str] = set()
         missing_seen: set[str] = set()
 
+        should_mark_unprovided_optional = mark_unprovided_as_optional and (
+            require_ingredient_match
+            or any(
+                _matches_any_normalized(_normalize_ingredient_token(ing.name), provided_norms)
+                for ing in recipe.ingredients
+            )
+        )
+
         for ing in recipe.ingredients:
             ing_name = re.sub(r"\s*\(optional[^)]*\)", "", ing.name, flags=re.IGNORECASE).strip()
             ing_qty = ing.quantity.strip()
@@ -784,6 +822,10 @@ def _sanitize_and_validate_recipes(
                 if ing_norm not in matched_seen:
                     matched_seen.add(ing_norm)
                     matched_names.append(ing_name)
+            elif not should_mark_unprovided_optional and not _is_already_marked_optional(ing):
+                # For direct dish requests where the user hasn't listed matching ingredients yet,
+                # preserve standard recipe ingredients cleanly instead of marking everything optional.
+                sanitized_ingredients.append(RecipeIngredientItem(name=ing_name, quantity=ing_qty))
             else:
                 opt_qty = _format_optional_quantity(ing_qty, lang_code)
                 opt_item = RecipeIngredientItem(name=ing_name, quantity=opt_qty)
@@ -814,8 +856,9 @@ def _sanitize_and_validate_recipes(
                 missing_seen.add(opt_norm)
                 missing_names.append(opt_name)
 
-        # Drop dishes that don't actually use any ingredient the user provided.
-        if provided_norms and not matched_names:
+        # Drop dishes that don't actually use any ingredient the user provided
+        # (unless this is a direct dish request like "how to make aloo paratha").
+        if require_ingredient_match and provided_norms and not matched_names:
             continue
 
         if not sanitized_ingredients:
@@ -869,6 +912,140 @@ def _ingredient_accuracy_rules_block(max_time_minutes: int) -> str:
         "`serving_suggestions`, `optional_ingredients`, and `missing_note` (explaining briefly if an important ingredient is missing, or empty string if none).\n"
         "9. Avoid duplicate dishes. Return valid JSON matching the schema with no markdown or code fences."
     )
+
+
+_WIKIPEDIA_API_URL = "https://en.wikipedia.org/w/api.php"
+_COMMONS_API_URL = "https://commons.wikimedia.org/w/api.php"
+_WIKIMEDIA_HEADERS = {
+    "User-Agent": "VeggieVoiceAI/1.0 (https://github.com/sarthakankolekar-lab/VeggieVoiceAI)",
+}
+_WIKIPEDIA_IMAGE_CACHE: dict[str, Optional[str]] = {}
+
+
+def _clean_dish_query(raw_name: str) -> str:
+    without_parens = re.sub(r"\([^)]*\)", " ", raw_name or "")
+    return re.sub(r"\s+", " ", without_parens).strip()
+
+
+def _is_valid_veg_dish_image(title: str, source_url: str) -> bool:
+    if not source_url:
+        return False
+    lower_url = source_url.lower()
+    if lower_url.endswith(".svg") or any(tok in lower_url for tok in ("flag_of", "locator_map", "logo")):
+        return False
+    filename = source_url.rsplit("/", 1)[-1].split("?", 1)[0]
+    stem = os.path.splitext(filename)[0].replace("_", " ").replace("-", " ")
+    combined = f"{title} {stem}"
+    return not _contains_non_veg_term(combined)
+
+
+async def _query_wikipedia_thumbnail(query: str, client: httpx.AsyncClient) -> Optional[str]:
+    if not query:
+        return None
+    cache_key = query.lower()
+    if cache_key in _WIKIPEDIA_IMAGE_CACHE:
+        return _WIKIPEDIA_IMAGE_CACHE[cache_key]
+
+    image_url: Optional[str] = None
+    try:
+        response = await client.get(
+            _WIKIPEDIA_API_URL,
+            params={
+                "action": "query",
+                "generator": "search",
+                "gsrsearch": query,
+                "gsrlimit": 3,
+                "prop": "pageimages",
+                "piprop": "thumbnail",
+                "pithumbsize": 600,
+                "format": "json",
+            },
+            headers=_WIKIMEDIA_HEADERS,
+        )
+        if response.status_code == 200:
+            payload = response.json()
+            pages = (payload.get("query") or {}).get("pages") or {}
+            sorted_pages = sorted(pages.values(), key=lambda item: item.get("index", 999))
+            for page in sorted_pages:
+                title = (page.get("title") or "").strip()
+                source = ((page.get("thumbnail") or {}).get("source") or "").strip()
+                if _is_valid_veg_dish_image(title, source):
+                    image_url = source
+                    break
+
+        if not image_url:
+            commons_resp = await client.get(
+                _COMMONS_API_URL,
+                params={
+                    "action": "query",
+                    "generator": "search",
+                    "gsrnamespace": 6,
+                    "gsrsearch": f"{query} food",
+                    "gsrlimit": 3,
+                    "prop": "imageinfo",
+                    "iiprop": "url",
+                    "iiurlwidth": 600,
+                    "format": "json",
+                },
+                headers=_WIKIMEDIA_HEADERS,
+            )
+            if commons_resp.status_code == 200:
+                payload = commons_resp.json()
+                pages = (payload.get("query") or {}).get("pages") or {}
+                sorted_pages = sorted(pages.values(), key=lambda item: item.get("index", 999))
+                for page in sorted_pages:
+                    title = (page.get("title") or "").strip()
+                    info = (page.get("imageinfo") or [{}])[0]
+                    source = (info.get("thumburl") or info.get("url") or "").strip()
+                    if _is_valid_veg_dish_image(title, source):
+                        image_url = source
+                        break
+    except Exception:
+        image_url = None
+
+    if len(_WIKIPEDIA_IMAGE_CACHE) < 300:
+        _WIKIPEDIA_IMAGE_CACHE[cache_key] = image_url
+    return image_url
+
+
+async def _fetch_wikipedia_dish_image(
+    dish_name: str,
+    recipe_id: str,
+    client: httpx.AsyncClient,
+) -> Optional[str]:
+    primary_query = _clean_dish_query(dish_name)
+    image_url = await _query_wikipedia_thumbnail(primary_query, client)
+    if image_url:
+        return image_url
+
+    id_query = re.sub(r"[_-]+", " ", recipe_id or "").strip()
+    if id_query and id_query.lower() != primary_query.lower():
+        return await _query_wikipedia_thumbnail(id_query, client)
+    return None
+
+
+async def _enrich_recipes_with_images(
+    recipes: list[RecommendedRecipeItem],
+) -> list[RecommendedRecipeItem]:
+    if not recipes:
+        return recipes
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            urls = await asyncio.gather(
+                *(
+                    _fetch_wikipedia_dish_image(recipe.name, recipe.id, client)
+                    for recipe in recipes
+                ),
+                return_exceptions=True,
+            )
+    except Exception:
+        return recipes
+
+    enriched: list[RecommendedRecipeItem] = []
+    for recipe, resolved in zip(recipes, urls):
+        url = resolved if isinstance(resolved, str) and resolved else recipe.image_url
+        enriched.append(recipe.model_copy(update={"image_url": url}))
+    return enriched
 
 
 @app.post("/api/recipes/recommend")
@@ -955,24 +1132,56 @@ async def recommend_recipes_gemini(request: RecipeRecommendRequest) -> dict[str,
     except (ValueError, KeyError, IndexError, TypeError, ValidationError):
         raise HTTPException(status_code=502, detail="Received an invalid recipe response from Gemini.")
 
+    is_single_dish_or_meal_query = len(cleaned_ingredients) == 1 and (
+        _is_direct_dish_request(cleaned_ingredients[0])
+        or _is_meal_or_category_request(cleaned_ingredients[0])
+    )
     sanitized = _sanitize_and_validate_recipes(
         recipes=validated.recommendations,
         provided_ingredients=cleaned_ingredients,
         max_time_minutes=request.max_cooking_time_minutes,
         lang_code=lang_code,
+        require_ingredient_match=not is_single_dish_or_meal_query,
+        mark_unprovided_as_optional=not is_single_dish_or_meal_query,
     )
+    if not sanitized and len(cleaned_ingredients) == 1:
+        single_norm = _normalize_ingredient_token(cleaned_ingredients[0])
+        if single_norm:
+            dish_matched = [
+                rec
+                for rec in validated.recommendations
+                if single_norm in _normalize_ingredient_token(rec.name)
+            ]
+            if dish_matched:
+                sanitized = _sanitize_and_validate_recipes(
+                    recipes=dish_matched,
+                    provided_ingredients=cleaned_ingredients,
+                    max_time_minutes=request.max_cooking_time_minutes,
+                    lang_code=lang_code,
+                    require_ingredient_match=False,
+                    mark_unprovided_as_optional=False,
+                )
+
     if not sanitized:
+        logger.info(
+            "All %d recipes dropped for ingredients=%s max_time=%s",
+            len(validated.recommendations),
+            cleaned_ingredients,
+            request.max_cooking_time_minutes,
+        )
         raise HTTPException(
             status_code=502,
             detail="Gemini did not return valid vegetarian recipes matching your ingredients and time limit.",
         )
+
+    enriched = await _enrich_recipes_with_images(sanitized)
 
     return {
         "model": model,
         "detected_language": lang_code,
         "language_name": lang_name,
         "tts_locale": tts_locale,
-        "recommendations": [item.model_dump() for item in sanitized],
+        "recommendations": [item.model_dump() for item in enriched],
     }
 
 
@@ -994,6 +1203,7 @@ class AssistantUnderstandRequest(BaseModel):
 
 class GeminiUnderstandPayload(BaseModel):
     reply: str = Field(min_length=1)
+    is_direct_dish_request: bool = False
     ingredients: list[str] = Field(default_factory=list)
     excluded_ingredients: list[str] = Field(default_factory=list)
     preferences: list[str] = Field(default_factory=list)
@@ -1091,12 +1301,39 @@ async def _call_gemini_structured(
     return model, parsed_json
 
 
+_DIRECT_DISH_PATTERNS = (
+    re.compile(r"\b(?:how\s+(?:to|can\s+i|do\s+i)\s+(?:make|cook|prepare)|recipes?\s+(?:of|for))\b", re.IGNORECASE),
+    re.compile(r"\b(?:want\s+to|wanna|would\s+like\s+to|going\s+to)\s+(?:make|cook|prepare)\b", re.IGNORECASE),
+    re.compile(r"\b(?:kaise\s+banay(?:e|ein)|kaise\s+banate|banan[aei]\s+(?:hai|ka\s+tarika)|banvaych[ae])\b", re.IGNORECASE),
+    re.compile(r"(?:बनाना\s+है|बनानी\s+है|कैसे\s+बना|बनाने\s+का\s+तरीका|रेसिपी|बनवायच[ाे]|कसे\s+बनवायचे)"),
+)
+
+_MEAL_CATEGORY_RE = re.compile(
+    r"\b(?:recipes?|reciepes?|recipies?|dishes?|snacks?|breakfast|lunch|dinner|brunch|evening|morning|tiffin|ideas?|meals?|street\s+food)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_direct_dish_request(message: str) -> bool:
+    text = (message or "").strip()
+    if not text:
+        return False
+    return any(pattern.search(text) for pattern in _DIRECT_DISH_PATTERNS)
+
+
+def _is_meal_or_category_request(message: str) -> bool:
+    text = (message or "").strip()
+    if not text:
+        return False
+    return bool(_MEAL_CATEGORY_RE.search(text))
+
+
 @app.post("/api/assistant/understand")
 async def understand_user_request(request: AssistantUnderstandRequest) -> dict[str, Any]:
     """
     Conversational turn: understands natural speech (ingredients, additions, exclusions,
-    preferences, time changes), maintains session state, replies naturally for voice output,
-    and recommends 3-5 Indian vegetarian dishes.
+    preferences, time changes, or direct dish requests), maintains session state, replies
+    naturally for voice output, and recommends 3-5 Indian vegetarian dishes.
     """
     user_message = request.message.strip()
     if not user_message:
@@ -1107,11 +1344,12 @@ async def understand_user_request(request: AssistantUnderstandRequest) -> dict[s
         stt_language_code=request.stt_language_code,
         fallback_language=request.current_language or "en",
     )
+    direct_dish_hint = _is_direct_dish_request(user_message) or _is_meal_or_category_request(user_message)
 
     prompt = (
         "You are VeggieVoice AI, a friendly, honest, concise voice-first Indian vegetarian home-cooking assistant.\n"
         "The user speaks naturally. You must understand ingredients, additions, removals, dietary exclusions, "
-        "preferences, and cooking time corrections using the current session context and history.\n\n"
+        "preferences, cooking time corrections, AND direct dish requests using the current session context and history.\n\n"
         f"Current ingredients: {', '.join(request.current_ingredients) or 'None'}\n"
         f"Current excluded ingredients: {', '.join(request.current_excluded_ingredients) or 'None'}\n"
         f"Current preferences: {', '.join(request.current_preferences) or 'None'}\n"
@@ -1125,25 +1363,35 @@ async def understand_user_request(request: AssistantUnderstandRequest) -> dict[s
         "`excluded_ingredients` (removing it from `ingredients` if present) and add a short label in the user's language to `preferences`.\n"
         "3. If the user mentions a new cooking time (e.g., 'in 20 minutes', 'actually only 15 minutes', '20 मिनट में'), "
         "update `cooking_time_minutes` (clamped 5..180). Otherwise keep the current cooking time.\n"
-        "4. If there is at least one ingredient in `ingredients`, set `should_recommend` to true and return "
-        "3 to 5 distinct, authentic Indian vegetarian dishes respecting all exclusions, preferences, and `cooking_time_minutes`.\n"
-        f"5. Write `reply` as warm, natural spoken {lang_name} (1 to 3 short sentences, no markdown, no bullet symbols) "
+        "4. If the user lists available ingredients (and there is at least one ingredient in `ingredients`), set `is_direct_dish_request` to false, "
+        "set `should_recommend` to true, and return 3 to 5 distinct, authentic Indian vegetarian dishes respecting all exclusions, preferences, and `cooking_time_minutes`. "
+        "Follow the ingredient accuracy rules below strictly so unprovided items are never assumed available.\n"
+        f"5. For ingredient-based turns, write `reply` as warm, natural spoken {lang_name} (1 to 3 short sentences, no markdown, no bullet symbols) "
         "that briefly confirms what you understood, names the suggested dishes, and notes if an important ingredient is missing.\n"
-        "6. If the user asks how to make a specific dish (for example 'how to make maggi' or 'tell me the recipe of poha'), "
-        "ALWAYS set `should_recommend` to true and return that dish (plus 1 to 2 simple variations if helpful) inside `recommendations` "
-        "as complete structured recipe object(s) — with realistic `ingredients` (only ingredients the steps actually use, realistic quantities), "
-        "clear `steps` (washing and cutting first, then cooking with heat level and minutes), accurate `prep_time_minutes`, `cooking_time_minutes`, "
-        "`difficulty`, and `serving_suggestions`. Keep `reply` SHORT (1 to 2 spoken sentences confirming the dish and inviting the user to open it "
-        "for the full recipe or Start Live Cooking) — NEVER dump or read out the entire recipe inside `reply`.\n\n"
+        "6. DIRECT DISH REQUESTS (CRITICAL): If the user asks how to make or wants to prepare a specific dish "
+        "(for example 'I want to prepare aloo paratha', 'how to make masala maggie', 'tell me the recipe of poha', 'aloo paratha banana hai'):\n"
+        "   - Set `is_direct_dish_request` to true and ALWAYS set `should_recommend` to true — NEVER refuse or ask 'what ingredients do you have?' without returning the dish first.\n"
+        "   - Return that requested dish first in `recommendations` (plus 1 simple variation if helpful) as complete structured recipe object(s) "
+        "with authentic `ingredients` (standard ingredients and realistic quantities needed for that dish, not restricted to `Current ingredients`), "
+        "clear `steps` (washing/prep first, then cooking with heat level and minutes), accurate `prep_time_minutes`, `cooking_time_minutes`, "
+        "`difficulty`, and `serving_suggestions`.\n"
+        f"   - Write `reply` in warm, plain spoken {lang_name} (no markdown, no bullets) that: "
+        "(a) confirms the dish and clearly names the key ingredients needed for it first, and "
+        "(b) asks which of those ingredients the user currently has (or if anything is missing so you can adapt) and invites them to open the dish to start Live Cooking step-by-step. "
+        "Keep `reply` concise (2 to 4 short spoken sentences) — NEVER dump or read out the entire recipe inside `reply`.\n"
+        "7. FOLLOW-UP TO A DIRECT DISH: If the recent conversation shows you asked what ingredients the user has for a specific dish and they reply "
+        "with what they have or don't have, keep that dish first in `recommendations`, adapt any missing ingredients as optional, and invite them to start step-by-step Live Cooking.\n\n"
         f"{_language_instruction_block(lang_code, lang_name)}\n\n"
         f"{_ingredient_accuracy_rules_block(180)}\n"
-        "NOTE: Apply the strict time limit using the final updated `cooking_time_minutes` value you return."
+        "NOTE: Apply the strict time limit using the final updated `cooking_time_minutes` value you return. "
+        "When `is_direct_dish_request` is true, Rule 6 overrides ingredient-restriction Rules 1-4 so the dish's authentic ingredients are included."
     )
 
     schema = {
         "type": "OBJECT",
         "properties": {
             "reply": {"type": "STRING"},
+            "is_direct_dish_request": {"type": "BOOLEAN"},
             "ingredients": {"type": "ARRAY", "items": {"type": "STRING"}},
             "excluded_ingredients": {"type": "ARRAY", "items": {"type": "STRING"}},
             "preferences": {"type": "ARRAY", "items": {"type": "STRING"}},
@@ -1153,6 +1401,7 @@ async def understand_user_request(request: AssistantUnderstandRequest) -> dict[s
         },
         "required": [
             "reply",
+            "is_direct_dish_request",
             "ingredients",
             "excluded_ingredients",
             "preferences",
@@ -1171,13 +1420,17 @@ async def understand_user_request(request: AssistantUnderstandRequest) -> dict[s
     final_ingredients = [item.strip() for item in validated.ingredients if item.strip()]
     final_excluded = [item.strip() for item in validated.excluded_ingredients if item.strip()]
     final_preferences = [item.strip() for item in validated.preferences if item.strip()]
+    is_direct_dish = validated.is_direct_dish_request or direct_dish_hint
     sanitized = _sanitize_and_validate_recipes(
         recipes=validated.recommendations,
         provided_ingredients=final_ingredients,
         max_time_minutes=validated.cooking_time_minutes,
         excluded_ingredients=final_excluded,
         lang_code=lang_code,
+        require_ingredient_match=not is_direct_dish,
+        mark_unprovided_as_optional=True,
     )
+    enriched = await _enrich_recipes_with_images(sanitized)
     return {
         "model": model,
         "detected_language": lang_code,
@@ -1188,8 +1441,8 @@ async def understand_user_request(request: AssistantUnderstandRequest) -> dict[s
         "excluded_ingredients": final_excluded,
         "preferences": final_preferences,
         "cooking_time_minutes": validated.cooking_time_minutes,
-        "should_recommend": bool(sanitized),
-        "recommendations": [item.model_dump() for item in sanitized],
+        "should_recommend": bool(enriched),
+        "recommendations": [item.model_dump() for item in enriched],
     }
 
 

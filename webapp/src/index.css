@@ -396,10 +396,24 @@ input {
 
 /* Dish Illustration */
 .dish-illustration {
+  position: relative;
   border-radius: 16px;
   display: grid;
   place-items: center;
   flex-shrink: 0;
+  overflow: hidden;
+  box-shadow: 0 4px 14px rgba(27, 32, 28, 0.08);
+}
+
+.dish-illustration-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  display: block;
+  filter: saturate(1.06) contrast(1.03);
 }
 
 /* Results Grid */
@@ -601,4 +615,498 @@ input {
   align-self: flex-start;
   background: var(--surface-variant);
   color: var(--text);
+}
+
+/* ================================
+   Welcome Hero (Screen 1)
+   ================================ */
+.welcome-hero-page {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: linear-gradient(135deg, #1b3a27 0%, #0f2419 100%);
+}
+
+.welcome-hero-card {
+  position: relative;
+  width: 100%;
+  max-width: 440px;
+  min-height: 86vh;
+  border-radius: 28px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: 24px 24px 36px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+}
+
+.welcome-hero-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+}
+
+.welcome-hero-overlay {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(10, 16, 12, 0.32) 0%,
+    rgba(10, 16, 12, 0.5) 45%,
+    rgba(8, 14, 10, 0.92) 100%
+  );
+}
+
+.welcome-hero-top {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  justify-content: center;
+}
+
+.welcome-brand-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(8px);
+  color: #ffffff;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.welcome-hero-content {
+  position: relative;
+  z-index: 2;
+  text-align: center;
+}
+
+.welcome-hero-title {
+  margin: 0 0 12px;
+  color: #ffffff;
+  font-size: 2.15rem;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+.welcome-hero-accent {
+  color: #46c96b;
+}
+
+.welcome-hero-subtitle {
+  margin: 0 auto 24px;
+  max-width: 320px;
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 0.96rem;
+  line-height: 1.45;
+}
+
+.welcome-get-started-btn {
+  width: 100%;
+  max-width: 280px;
+  height: 52px;
+  border: none;
+  border-radius: 999px;
+  background: #3aa95b;
+  color: #ffffff;
+  font-size: 1.02rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgba(58, 169, 91, 0.4);
+}
+
+.welcome-get-started-btn:hover {
+  background: #2f944d;
+}
+
+/* ================================
+   Discover Home (Screen 2)
+   ================================ */
+.discover-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.discover-heading {
+  margin: 0;
+  font-size: 1.7rem;
+  font-weight: 800;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.brand-mini-btn {
+  width: 42px;
+  height: 42px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.search-pill-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #f1f0eb;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 6px 8px 6px 14px;
+}
+
+.search-pill-icon {
+  color: var(--text-muted);
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.search-pill-input {
+  flex: 1;
+  min-width: 100px;
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.96rem;
+  outline: none;
+  height: 40px;
+}
+
+.search-mic-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  border: none;
+  background: var(--primary-container);
+  color: var(--on-primary-container);
+  display: inline-grid;
+  place-items: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.search-mic-btn.recording {
+  background: var(--error-container);
+  color: var(--error);
+}
+
+.search-go-btn {
+  height: 40px;
+  padding: 0 16px;
+  border-radius: 12px;
+  border: none;
+  background: #3aa95b;
+  color: #ffffff;
+  font-size: 0.9rem;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.discover-tools-toggle {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+
+.category-row {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 10px 0 4px;
+}
+
+.category-pill {
+  height: 38px;
+  padding: 0 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.88rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.category-pill.active {
+  background: #3aa95b;
+  color: #ffffff;
+  border-color: #3aa95b;
+}
+
+.featured-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  margin-top: 14px;
+}
+
+@media (max-width: 420px) {
+  .featured-grid {
+    gap: 10px;
+  }
+}
+
+.featured-dish-card {
+  position: relative;
+  border-radius: 22px;
+  overflow: hidden;
+  cursor: pointer;
+  box-shadow: 0 10px 24px rgba(27, 32, 28, 0.12);
+}
+
+.featured-dish-card .dish-illustration {
+  border-radius: 22px;
+}
+
+.featured-dish-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(10, 16, 12, 0.02) 35%,
+    rgba(10, 16, 12, 0.78) 100%
+  );
+  pointer-events: none;
+}
+
+.featured-dish-overlay {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+}
+
+.featured-dish-title {
+  margin: 0;
+  color: #ffffff;
+  font-size: 1.04rem;
+  font-weight: 700;
+  text-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+
+.lets-cook-pill {
+  border: none;
+  border-radius: 999px;
+  background: #3aa95b;
+  color: #ffffff;
+  padding: 7px 18px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+}
+
+.recommended-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.recommended-row-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 10px 12px;
+  cursor: pointer;
+  box-shadow: 0 3px 10px rgba(27, 32, 28, 0.04);
+}
+
+.recommended-row-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.recommended-row-title {
+  margin: 0 0 2px;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recommended-row-sub {
+  margin: 0 0 6px;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.recommended-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.meta-item.green {
+  color: #2f944d;
+}
+
+/* ================================
+   Recipe Details Sheet (Screen 3)
+   ================================ */
+.details-page {
+  min-height: 100vh;
+  background: var(--bg);
+}
+
+.details-hero-wrapper {
+  position: relative;
+  width: 100%;
+  max-width: 680px;
+  margin: 0 auto;
+}
+
+.details-hero-wrapper .dish-illustration {
+  border-radius: 0;
+}
+
+.details-hero-actions {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  right: 16px;
+  display: flex;
+  justify-content: space-between;
+  z-index: 4;
+}
+
+.floating-circle-btn {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--text);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.16);
+}
+
+.details-sheet {
+  position: relative;
+  z-index: 5;
+  width: 100%;
+  max-width: 680px;
+  margin: -28px auto 0;
+  background: var(--bg);
+  border-radius: 28px 28px 0 0;
+  padding: 12px 20px 64px;
+  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.08);
+}
+
+.details-sheet-handle {
+  width: 42px;
+  height: 4px;
+  border-radius: 999px;
+  background: #d4d0c5;
+  margin: 0 auto 14px;
+}
+
+.details-title {
+  margin: 0 0 6px;
+  font-size: 1.6rem;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.details-subtitle {
+  margin: 0 0 16px;
+  font-size: 0.94rem;
+  color: var(--text-muted);
+}
+
+.details-metrics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.metric-card {
+  border-radius: 18px;
+  padding: 16px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+
+.metric-card.green {
+  background: #e9f5ed;
+}
+
+.metric-card.warm {
+  background: #fdf0e4;
+}
+
+.metric-icon.green {
+  color: #3aa95b;
+}
+
+.metric-icon.warm {
+  color: #ea7b35;
+}
+
+.metric-value {
+  font-size: 1.05rem;
+  font-weight: 800;
+}
+
+.metric-value.green {
+  color: #2f944d;
+}
+
+.metric-value.warm {
+  color: #d96923;
+}
+
+.metric-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.ingredient-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #3aa95b;
+  flex-shrink: 0;
 }

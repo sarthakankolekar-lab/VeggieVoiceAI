@@ -1,17 +1,26 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
 import { recommendRecipes, understandAssistantTurn } from "./api/client";
+import { DishIllustration } from "./components/DishIllustration";
 import {
   BookmarkIcon,
   CheckIcon,
+  ClockIcon,
   HomeIcon,
   MicIcon,
+  SearchIcon,
   StopIcon,
 } from "./components/Icons";
 import { LiveCookingScreen } from "./components/LiveCookingScreen";
 import { RecipeDetailsScreen } from "./components/RecipeDetailsScreen";
 import { RecipeResultsScreen } from "./components/RecipeResultsScreen";
 import { SavedRecipesScreen } from "./components/SavedRecipesScreen";
+import { WelcomeHeroScreen } from "./components/WelcomeHeroScreen";
+import { DEMO_RECIPES, DemoCategory } from "./data/demoRecipes";
 import { ConversationMessage, RecommendedRecipe } from "./types/recipe";
+import {
+  SpeechCaptureController,
+  startSpeechCapture,
+} from "./utils/speechInput";
 
 type ScreenRoute =
   | { name: "home" }
@@ -20,37 +29,8 @@ type ScreenRoute =
   | { name: "details"; recipe: RecommendedRecipe }
   | { name: "liveCooking"; recipe: RecommendedRecipe };
 
-interface SpeechRecognitionAlternativeLike {
-  transcript: string;
-}
-
-interface SpeechRecognitionResultLike {
-  0: SpeechRecognitionAlternativeLike;
-}
-
-interface SpeechRecognitionEventLike {
-  results: ArrayLike<SpeechRecognitionResultLike>;
-}
-
-interface SpeechRecognitionInstance {
-  lang: string;
-  interimResults: boolean;
-  maxAlternatives: number;
-  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
-  onerror: ((event: { error: string }) => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
-declare global {
-  interface Window {
-    SpeechRecognition?: new () => SpeechRecognitionInstance;
-    webkitSpeechRecognition?: new () => SpeechRecognitionInstance;
-  }
-}
-
 const TIME_OPTIONS = [15, 20, 30, 45, 60];
+const CATEGORIES: DemoCategory[] = ["All", "Breakfast", "Snacks", "Curry & Dal", "Rice"];
 const QUICK_SUGGESTIONS = ["Potato", "Tomato", "Onion", "Capsicum", "Paneer", "Green Peas"];
 const SAVED_STORAGE_KEY = "veggievoice_saved_recipes_v1";
 
@@ -63,12 +43,19 @@ function parseIngredientInput(raw: string): string[] {
 
 function isConversationalQuery(raw: string): boolean {
   const trimmed = raw.trim();
-  if (!trimmed || trimmed.includes(",")) return false;
-  const words = trimmed.split(/\s+/);
-  if (words.length >= 4) return true;
-  return /\b(mere|paas|pas|kya|batao|banao|banau|without|bina|chahiye|hai|hain|aahe|majhyakade|make|recipe|minutes|min)\b/i.test(
-    trimmed
-  );
+  if (!trimmed) return false;
+  const hasConversationalIntent =
+    /\b(mere|paas|pas|kya|batao|banao|banau|banana|banani|kaise|without|bina|chahiye|hai|hain|aahe|majhyakade|prepare|want|make|cook|how|recipes?|reciepes?|recipies?|dishes?|snacks?|breakfast|lunch|dinner|brunch|evening|morning|tiffin|ideas?|meal|meals|food|minutes|min)\b/i.test(
+      trimmed
+    );
+  if (hasConversationalIntent) return true;
+  if (trimmed.includes(",")) return false;
+  const hasDishName =
+    /\b(paratha|maggi|maggie|pulao|biryani|bhaji|dosa|idli|poha|upma|curry|sabzi|sabji|tadka|bhurji|chole|bhature|khichdi|pakora|samosa)\b/i.test(
+      trimmed
+    );
+  if (hasDishName) return true;
+  return trimmed.split(/\s+/).length >= 4;
 }
 
 function loadSavedRecipes(): RecommendedRecipe[] {
@@ -83,6 +70,9 @@ function loadSavedRecipes(): RecommendedRecipe[] {
 }
 
 export function App() {
+  const [showWelcome, setShowWelcome] = useState(true);
+  const [selectedCategory, setSelectedCategory] = useState<DemoCategory>("All");
+  const [showIngredientTools, setShowIngredientTools] = useState(false);
   const [backStack, setBackStack] = useState<ScreenRoute[]>([{ name: "home" }]);
   const currentRoute = backStack[backStack.length - 1] ?? { name: "home" };
 
@@ -94,7 +84,7 @@ export function App() {
   const [isRecording, setIsRecording] = useState(false);
   const [voiceMessage, setVoiceMessage] = useState<string | null>(null);
   const [voiceError, setVoiceError] = useState<string | null>(null);
-  const recognitionRef = useRef<SpeechRecognitionInstance | null>(null);
+  const recognitionRef = useRef<SpeechCaptureController | null>(null);
 
   const [loadingResults, setLoadingResults] = useState(false);
   const [resultsError, setResultsError] = useState<string | null>(null);
@@ -114,6 +104,12 @@ export function App() {
   const speechSupported =
     typeof window !== "undefined" &&
     Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+
+  useEffect(() => {
+    return () => {
+      recognitionRef.current?.stop();
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -148,6 +144,15 @@ export function App() {
 
   function handleAddIngredient(e?: FormEvent) {
     if (e) e.preventDefault();
+    const raw = ingredientInput.trim();
+    if (raw && isConversationalQuery(raw)) {
+      setIngredientInput("");
+      setInputError(null);
+      navigateTo({ name: "results" });
+      void runConversationalSearch(raw, selectedTime);
+      return;
+    }
+
     const parsed = parseIngredientInput(ingredientInput);
     if (parsed.length === 0) {
       setInputError("Enter an ingredient name first");
@@ -166,45 +171,49 @@ export function App() {
 
     if (isRecording && recognitionRef.current) {
       recognitionRef.current.stop();
+      recognitionRef.current = null;
       setIsRecording(false);
       return;
     }
 
-    const SpeechCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechCtor) return;
+    const baseText = ingredientInput.trim();
+    let capturedAny = false;
 
-    const recognition = new SpeechCtor();
-    recognition.lang = ttsLocale || "en-IN";
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
-
-    recognition.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript?.trim() ?? "";
-      if (transcript) {
-        setIngredientInput((prev) => (prev.trim() ? `${prev.trim()}, ${transcript}` : transcript));
-        setVoiceMessage("Transcribed — edit if needed, then tap Add or Find Recipes.");
+    const controller = startSpeechCapture({
+      lang: ttsLocale || "en-IN",
+      onTranscript: (transcript) => {
+        capturedAny = true;
+        setIngredientInput(baseText ? `${baseText}, ${transcript}` : transcript);
+        setVoiceMessage("Listening... speak naturally or tap Stop when finished.");
         setVoiceError(null);
         setInputError(null);
-      }
-    };
-    recognition.onerror = (event) => {
-      setIsRecording(false);
-      setVoiceMessage(null);
-      setVoiceError(
-        event.error === "not-allowed"
-          ? "Microphone permission was denied. Please allow it or type ingredients manually."
-          : `Voice capture failed (${event.error}). Please type ingredients manually.`
-      );
-    };
-    recognition.onend = () => {
-      setIsRecording(false);
-    };
+      },
+      onError: (errorCode) => {
+        recognitionRef.current = null;
+        setIsRecording(false);
+        setVoiceMessage(null);
+        setVoiceError(
+          errorCode === "not-allowed"
+            ? "Microphone permission was denied. Please allow it or type ingredients manually."
+            : `Voice capture failed (${errorCode}). Please type ingredients manually.`
+        );
+      },
+      onEnd: () => {
+        recognitionRef.current = null;
+        setIsRecording(false);
+        if (capturedAny) {
+          setVoiceMessage("Transcribed — edit if needed, then tap Add or Find Recipes.");
+        } else {
+          setVoiceMessage(null);
+        }
+      },
+    });
 
-    recognitionRef.current = recognition;
+    if (!controller) return;
+    recognitionRef.current = controller;
     setVoiceError(null);
     setVoiceMessage("Listening... Tap Stop when done");
     setIsRecording(true);
-    recognition.start();
   }
 
   async function runRecipeSearch(targetIngredients: string[], maxTime: number) {
@@ -280,6 +289,15 @@ export function App() {
       return;
     }
 
+    if (!rawPending && ingredients.length === 1 && isConversationalQuery(ingredients[0])) {
+      const sentence = ingredients[0];
+      setIngredients([]);
+      setInputError(null);
+      navigateTo({ name: "results" });
+      void runConversationalSearch(sentence, selectedTime);
+      return;
+    }
+
     const pending = parseIngredientInput(ingredientInput);
     const combined = mergeUnique(ingredients, pending);
 
@@ -302,7 +320,26 @@ export function App() {
     });
   }
 
-  const showBottomNav = currentRoute.name === "home" || currentRoute.name === "saved";
+  const filteredDemoEntries = useMemo(() => {
+    if (selectedCategory === "All") return DEMO_RECIPES;
+    return DEMO_RECIPES.filter((entry) => entry.category === selectedCategory);
+  }, [selectedCategory]);
+
+  const featuredEntries = useMemo(() => {
+    const inCategory = filteredDemoEntries.filter((entry) => entry.featured);
+    return (inCategory.length > 0 ? inCategory : filteredDemoEntries).slice(0, 4);
+  }, [filteredDemoEntries]);
+
+  const recommendedEntries = useMemo(() => {
+    return filteredDemoEntries;
+  }, [filteredDemoEntries]);
+
+  const showBottomNav =
+    !showWelcome && (currentRoute.name === "home" || currentRoute.name === "saved");
+
+  if (showWelcome) {
+    return <WelcomeHeroScreen onGetStarted={() => setShowWelcome(false)} />;
+  }
 
   return (
     <div className="app-shell">
@@ -342,6 +379,8 @@ export function App() {
           searchedIngredients={lastSearchedIngredients}
           searchedTime={lastSearchedTime}
           assistantReply={assistantReply}
+          ttsLocale={ttsLocale}
+          speechSupported={speechSupported}
           loading={loadingResults}
           error={resultsError}
           savedIds={savedIds}
@@ -351,6 +390,9 @@ export function App() {
           onRetryWith60Min={() => {
             setSelectedTime(60);
             void runRecipeSearch(lastSearchedIngredients, 60);
+          }}
+          onFollowUpReply={(text) => {
+            void runConversationalSearch(text, selectedTime);
           }}
         />
       ) : currentRoute.name === "saved" ? (
@@ -362,69 +404,105 @@ export function App() {
         />
       ) : (
         <main className="main-container">
-          <div className="brand-header">
-            <div className="brand-badge">
-              <img src="/favicon.svg" alt="VeggieVoice AI logo" width={28} height={28} />
-            </div>
-            <div>
-              <h1 className="brand-name">VeggieVoice AI</h1>
-              <p className="brand-tag">Smart Vegetarian Cooking Assistant</p>
-            </div>
+          <div className="discover-header">
+            <h1 className="discover-heading">
+              What Do You Wanna
+              <br />
+              Cook Today ?
+            </h1>
+            <button
+              type="button"
+              className="brand-mini-btn"
+              onClick={() => setShowWelcome(true)}
+              title="Back to Welcome"
+            >
+              <img src="/favicon.svg" alt="VeggieVoice AI" width={24} height={24} />
+            </button>
           </div>
 
-          <h2 className="welcome-heading">What do you have in your kitchen?</h2>
-          <p className="welcome-sub">
-            Add vegetables and pantry items to discover Indian vegetarian recipes you can cook right now.
-          </p>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleFindRecipes();
+            }}
+            className="search-pill-bar"
+          >
+            <span className="search-pill-icon" aria-hidden="true">
+              <SearchIcon />
+            </span>
+            <input
+              type="text"
+              className="search-pill-input"
+              placeholder="Search dish, ask AI, or speak ingredients..."
+              value={ingredientInput}
+              onChange={(e) => {
+                setIngredientInput(e.target.value);
+                setInputError(null);
+                setVoiceError(null);
+              }}
+            />
+            <button
+              type="button"
+              className={`search-mic-btn ${isRecording ? "recording" : ""}`}
+              onClick={handleMicClick}
+              aria-label={isRecording ? "Stop recording" : "Speak"}
+            >
+              {isRecording ? <StopIcon /> : <MicIcon />}
+            </button>
+            <button type="submit" className="search-go-btn">
+              Find
+            </button>
+          </form>
 
-          <section className="surface-card">
-            <form onSubmit={handleAddIngredient} className="input-row">
-              <input
-                type="text"
-                className="outlined-input"
-                placeholder="Potato, tomato, onion, capsicum..."
-                value={ingredientInput}
-                onChange={(e) => {
-                  setIngredientInput(e.target.value);
-                  setInputError(null);
-                  setVoiceError(null);
-                }}
-              />
-              <button
-                type="button"
-                className={`tonal-icon-btn ${isRecording ? "recording" : ""}`}
-                onClick={handleMicClick}
-                aria-label={isRecording ? "Stop recording" : "Speak ingredients"}
-              >
-                {isRecording ? <StopIcon /> : <MicIcon />}
-              </button>
-              <button type="submit" className="tonal-btn">
-                + Add
-              </button>
-            </form>
+          {(isRecording || voiceMessage) && (
+            <div className={`status-banner ${isRecording ? "error" : "mint"}`} style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <span>{voiceMessage}</span>
+              {isRecording && (
+                <button type="button" className="text-btn" style={{ color: "var(--error)" }} onClick={handleMicClick}>
+                  Stop
+                </button>
+              )}
+            </div>
+          )}
 
-            {(isRecording || voiceMessage) && (
-              <div className={`status-banner ${isRecording ? "error" : "mint"}`} style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                <span>{voiceMessage}</span>
-                {isRecording && (
-                  <button type="button" className="text-btn" style={{ color: "var(--error)" }} onClick={handleMicClick}>
-                    Stop
-                  </button>
-                )}
-              </div>
-            )}
+          {voiceError && <div className="status-banner error">{voiceError}</div>}
+          {inputError && <div className="status-banner error">{inputError}</div>}
 
-            {voiceError && <div className="status-banner error">{voiceError}</div>}
-            {inputError && <div className="status-banner error">{inputError}</div>}
+          <div className="discover-tools-toggle">
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => setShowIngredientTools((v) => !v)}
+            >
+              {showIngredientTools || ingredients.length > 0
+                ? "Hide Kitchen Pantry & Time"
+                : "+ Filter by Ingredients & Time"}
+            </button>
+          </div>
 
-            {ingredients.length > 0 && (
-              <>
-                <div className="section-header-row">
-                  <strong style={{ fontSize: "0.9rem" }}>Your ingredients ({ingredients.length})</strong>
-                  <button type="button" className="text-btn" onClick={() => setIngredients([])}>
-                    Clear all
-                  </button>
+          {(showIngredientTools || ingredients.length > 0) && (
+            <section className="surface-card" style={{ marginBottom: 18 }}>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", justifyContent: "space-between" }}>
+                <strong style={{ fontSize: "0.9rem" }}>Kitchen Ingredients ({ingredients.length})</strong>
+                <div style={{ display: "flex", gap: 8 }}>
+                  {ingredientInput.trim() && (
+                    <button
+                      type="button"
+                      className="text-btn"
+                      onClick={() => handleAddIngredient()}
+                    >
+                      + Add &ldquo;{ingredientInput.trim()}&rdquo;
+                    </button>
+                  )}
+                  {ingredients.length > 0 && (
+                    <button type="button" className="text-btn" onClick={() => setIngredients([])}>
+                      Clear
+                    </button>
+                  )}
                 </div>
+              </div>
+
+              {ingredients.length > 0 && (
                 <div className="flow-row">
                   {ingredients.map((item) => (
                     <button
@@ -438,17 +516,12 @@ export function App() {
                     </button>
                   ))}
                 </div>
-              </>
-            )}
+              )}
 
-            {QUICK_SUGGESTIONS.some(
-              (q) => !ingredients.some((i) => i.toLowerCase() === q.toLowerCase())
-            ) && (
-              <>
-                <div style={{ fontSize: "0.78rem", fontWeight: 600, color: "var(--text-muted)", marginTop: 12 }}>
-                  Quick add
-                </div>
-                <div className="flow-row">
+              {QUICK_SUGGESTIONS.some(
+                (q) => !ingredients.some((i) => i.toLowerCase() === q.toLowerCase())
+              ) && (
+                <div className="flow-row" style={{ marginTop: 10 }}>
                   {QUICK_SUGGESTIONS.filter(
                     (q) => !ingredients.some((i) => i.toLowerCase() === q.toLowerCase())
                   ).map((item) => (
@@ -465,32 +538,139 @@ export function App() {
                     </button>
                   ))}
                 </div>
-              </>
-            )}
-          </section>
+              )}
 
-          <h3 className="section-title">Cooking time</h3>
-          <div className="flow-row">
-            {TIME_OPTIONS.map((mins) => {
-              const selected = mins === selectedTime;
+              <div className="flow-row" style={{ marginTop: 12 }}>
+                {TIME_OPTIONS.map((mins) => {
+                  const selected = mins === selectedTime;
+                  return (
+                    <button
+                      key={mins}
+                      type="button"
+                      className={`chip ${selected ? "selected" : ""}`}
+                      onClick={() => setSelectedTime(mins)}
+                    >
+                      {selected && <CheckIcon />}
+                      {mins} min
+                    </button>
+                  );
+                })}
+              </div>
+
+              {ingredients.length > 0 && (
+                <div style={{ marginTop: 12 }}>
+                  <button type="button" className="primary-btn" onClick={handleFindRecipes}>
+                    Find Recipes With These Ingredients
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Category Strip */}
+          <div className="section-header-row" style={{ marginTop: 8 }}>
+            <h2 className="section-title" style={{ margin: 0 }}>Category</h2>
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => setSelectedCategory("All")}
+            >
+              View All
+            </button>
+          </div>
+          <div className="category-row">
+            {CATEGORIES.map((category) => {
+              const active = category === selectedCategory;
               return (
                 <button
-                  key={mins}
+                  key={category}
                   type="button"
-                  className={`chip ${selected ? "selected" : ""}`}
-                  onClick={() => setSelectedTime(mins)}
+                  className={`category-pill ${active ? "active" : ""}`}
+                  onClick={() => setSelectedCategory(category)}
                 >
-                  {selected && <CheckIcon />}
-                  {mins} min
+                  {category}
                 </button>
               );
             })}
           </div>
 
-          <div style={{ marginTop: 20 }}>
-            <button type="button" className="primary-btn" onClick={handleFindRecipes}>
-              Find Recipes
+          {/* Featured "Let's Cook" Photo Cards */}
+          <div className="featured-grid">
+            {featuredEntries.map(({ recipe }) => (
+              <article
+                key={recipe.id}
+                className="featured-dish-card"
+                onClick={() => navigateTo({ name: "details", recipe })}
+              >
+                <DishIllustration recipe={recipe} height={240} />
+                <div className="featured-dish-scrim" />
+                <div className="featured-dish-overlay">
+                  <h3 className="featured-dish-title">{recipe.name}</h3>
+                  <button
+                    type="button"
+                    className="lets-cook-pill"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      navigateTo({ name: "details", recipe });
+                    }}
+                  >
+                    Let&apos;s Cook
+                  </button>
+                </div>
+              </article>
+            ))}
+          </div>
+
+          {/* Recommended Compact Horizontal List */}
+          <div className="section-header-row" style={{ marginTop: 22 }}>
+            <h2 className="section-title" style={{ margin: 0 }}>Recommended</h2>
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => setSelectedCategory("All")}
+            >
+              View All
             </button>
+          </div>
+
+          <div className="recommended-list">
+            {recommendedEntries.map(({ recipe, category }) => {
+              const isSaved = savedIds.has(recipe.id);
+              return (
+                <article
+                  key={recipe.id}
+                  className="recommended-row-card"
+                  onClick={() => navigateTo({ name: "details", recipe })}
+                >
+                  <DishIllustration recipe={recipe} size={86} />
+                  <div className="recommended-row-info">
+                    <h3 className="recommended-row-title">{recipe.name}</h3>
+                    <p className="recommended-row-sub">{category} · Vegetarian</p>
+                    <div className="recommended-row-meta">
+                      <span className="meta-item green">
+                        <ClockIcon size={14} /> {recipe.cooking_time_minutes} Min
+                      </span>
+                      <span className="meta-item">
+                        · {recipe.servings} Servings
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="icon-btn"
+                    aria-label={isSaved ? "Remove from saved" : "Save recipe"}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleSaveRecipe(recipe);
+                    }}
+                  >
+                    <span style={{ color: isSaved ? "#2e9e5b" : "var(--text-muted)", display: "inline-flex" }}>
+                      <BookmarkIcon filled={isSaved} />
+                    </span>
+                  </button>
+                </article>
+              );
+            })}
           </div>
         </main>
       )}

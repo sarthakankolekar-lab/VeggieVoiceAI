@@ -1,6 +1,7 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { askRecipeQuestion } from "../api/client";
 import { ConversationMessage, RecommendedRecipe } from "../types/recipe";
+import { SpeechCaptureController, startSpeechCapture } from "../utils/speechInput";
 import { ArrowBackIcon, MicIcon, StopIcon } from "./Icons";
 
 interface LiveCookingScreenProps {
@@ -43,6 +44,7 @@ export function LiveCookingScreen({
   const [chatError, setChatError] = useState<string | null>(null);
   const [listening, setListening] = useState(false);
   const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  const speechControllerRef = useRef<SpeechCaptureController | null>(null);
 
   const totalSteps = recipe.steps.length;
   const currentStep = recipe.steps[stepIndex] ?? "";
@@ -61,6 +63,12 @@ export function LiveCookingScreen({
       window.speechSynthesis.cancel();
     }
   }
+
+  useEffect(() => {
+    return () => {
+      speechControllerRef.current?.stop();
+    };
+  }, []);
 
   useEffect(() => {
     speak(`Step ${stepIndex + 1}. ${currentStep}`);
@@ -140,28 +148,35 @@ export function LiveCookingScreen({
       setVoiceNote("Voice input is not supported in this browser. Type your question below.");
       return;
     }
-    const SpeechCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechCtor) return;
-    const recognition = new SpeechCtor();
-    recognition.lang = ttsLocale || "en-IN";
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
+    if (listening && speechControllerRef.current) {
+      speechControllerRef.current.stop();
+      speechControllerRef.current = null;
+      setListening(false);
+      return;
+    }
+    let capturedAny = false;
+    const controller = startSpeechCapture({
+      lang: ttsLocale || "en-IN",
+      onTranscript: (transcript) => {
+        capturedAny = true;
+        setQuestion(transcript);
+        setVoiceNote("Listening... speak naturally or tap mic to stop.");
+      },
+      onError: () => {
+        speechControllerRef.current = null;
+        setListening(false);
+        setVoiceNote("Voice capture failed. Please type your question.");
+      },
+      onEnd: () => {
+        speechControllerRef.current = null;
+        setListening(false);
+        if (capturedAny) setVoiceNote(null);
+      },
+    });
+    if (!controller) return;
+    speechControllerRef.current = controller;
     setListening(true);
     setVoiceNote("Listening...");
-
-    recognition.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript?.trim() ?? "";
-      if (transcript) {
-        setQuestion(transcript);
-        setVoiceNote(null);
-      }
-    };
-    recognition.onerror = () => {
-      setListening(false);
-      setVoiceNote("Voice capture failed. Please type your question.");
-    };
-    recognition.onend = () => setListening(false);
-    recognition.start();
   }
 
   return (

@@ -108,6 +108,145 @@ def test_recommend_success_forwards_ingredients_and_parses_recipes(monkeypatch):
     assert "30 minutes" in prompt_text
 
 
+def test_recommend_allows_direct_dish_name_fallback_when_entered_in_ingredients(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    gemini_payload = {
+        "recommendations": [
+            {
+                "id": "pav_bhaji",
+                "name": "Pav Bhaji",
+                "description": "Spiced mashed vegetable curry served with buttered pav.",
+                "ingredients": [
+                    {"name": "Potato", "quantity": "3 medium"},
+                    {"name": "Green Peas", "quantity": "1/2 cup"},
+                    {"name": "Pav Buns", "quantity": "4"},
+                ],
+                "steps": [
+                    "Boil and mash potatoes and green peas.",
+                    "Simmer with pav bhaji masala and serve with toasted pav.",
+                ],
+                "cooking_time_minutes": 25,
+                "difficulty": "EASY",
+                "servings": 2,
+                "matched_ingredients": [],
+                "missing_ingredients": [],
+            }
+        ]
+    }
+
+    async def fake_post(self, url, *, headers=None, json=None):
+        return httpx.Response(
+            status_code=200,
+            json={"candidates": [{"content": {"parts": [{"text": json_module_dumps(gemini_payload)}]}}] },
+            request=httpx.Request("POST", url),
+        )
+
+    json_module_dumps = json.dumps
+
+    with patch("backend.main.httpx.AsyncClient.post", new=fake_post):
+        response = client.post(
+            "/api/recipes/recommend",
+            json={"ingredients": ["pav bhaji"], "max_cooking_time_minutes": 30},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["recommendations"]) == 1
+    assert body["recommendations"][0]["name"] == "Pav Bhaji"
+    assert body["recommendations"][0]["ingredients"][0]["quantity"] == "3 medium"
+
+
+def test_recommend_handles_full_dish_sentence_when_sent_as_single_item(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    gemini_payload = {
+        "recommendations": [
+            {
+                "id": "palak_paneer",
+                "name": "Palak Paneer",
+                "description": "Creamy spinach curry with paneer cubes.",
+                "ingredients": [
+                    {"name": "Spinach", "quantity": "250 g"},
+                    {"name": "Paneer", "quantity": "200 g"},
+                ],
+                "steps": [
+                    "Blanch and blend spinach.",
+                    "Simmer with spices and paneer cubes.",
+                ],
+                "cooking_time_minutes": 25,
+                "difficulty": "EASY",
+                "servings": 3,
+                "matched_ingredients": [],
+                "missing_ingredients": [],
+            }
+        ]
+    }
+
+    async def fake_post(self, url, **kwargs):
+        return httpx.Response(
+            status_code=200,
+            json={"candidates": [{"content": {"parts": [{"text": json.dumps(gemini_payload)}]}}] },
+            request=httpx.Request("POST", url),
+        )
+
+    with patch("backend.main.httpx.AsyncClient.post", new=fake_post):
+        response = client.post(
+            "/api/recipes/recommend",
+            json={
+                "ingredients": ["i want to prepare the palak panner tell me how to make it"],
+                "max_cooking_time_minutes": 30,
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["recommendations"]) == 1
+    assert body["recommendations"][0]["name"] == "Palak Paneer"
+
+
+def test_recommend_handles_meal_category_query(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
+    gemini_payload = {
+        "recommendations": [
+            {
+                "id": "kanda_poha",
+                "name": "Kanda Poha",
+                "description": "Light evening flattened rice snack with onions and peanuts.",
+                "ingredients": [
+                    {"name": "Poha", "quantity": "1.5 cups"},
+                    {"name": "Onion", "quantity": "1 medium"},
+                ],
+                "steps": [
+                    "Rinse poha and drain.",
+                    "Saute onions and peanuts, then toss poha with turmeric and salt.",
+                ],
+                "cooking_time_minutes": 15,
+                "difficulty": "EASY",
+                "servings": 2,
+                "matched_ingredients": [],
+                "missing_ingredients": [],
+            }
+        ]
+    }
+
+    async def fake_post(self, url, **kwargs):
+        return httpx.Response(
+            status_code=200,
+            json={"candidates": [{"content": {"parts": [{"text": json.dumps(gemini_payload)}]}}] },
+            request=httpx.Request("POST", url),
+        )
+
+    with patch("backend.main.httpx.AsyncClient.post", new=fake_post):
+        response = client.post(
+            "/api/recipes/recommend",
+            json={"ingredients": ["Evening reciepes"], "max_cooking_time_minutes": 30},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["recommendations"]) == 1
+    assert body["recommendations"][0]["name"] == "Kanda Poha"
+
+
 def test_recommend_invalid_gemini_json(monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "test-gemini-key")
 

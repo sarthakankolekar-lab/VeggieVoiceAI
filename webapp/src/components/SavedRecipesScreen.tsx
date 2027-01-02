@@ -48,25 +48,23 @@ export function SavedRecipesScreen({
                 style={{ cursor: "pointer" }}
                 onClick={() => onOpenDetails(recipe)}
               >
-                <div className="recipe-card-top">
-                  <DishIllustration recipe={recipe} size={76} />
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <h2 className="recipe-card-title">{recipe.name}</h2>
-                    <p style={{ margin: "0 0 8px", fontSize: "0.86rem", color: "var(--text-muted)" }}>
-                      {recipe.description}
-                    </p>
-                    <div className="badge-row">
-                      <span className="pill">
-                        <ClockIcon /> {recipe.cooking_time_minutes} min
-                      </span>
-                      <span className={`pill ${recipe.difficulty.toLowerCase()}`}>
-                        {recipe.difficulty === "EASY"
-                          ? "Easy"
-                          : recipe.difficulty === "MEDIUM"
-                            ? "Medium"
-                            : "Hard"}
-                      </span>
-                    </div>
+                <DishIllustration recipe={recipe} height={190} />
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <h2 className="recipe-card-title">{recipe.name}</h2>
+                  <p style={{ margin: "0 0 8px", fontSize: "0.86rem", color: "var(--text-muted)" }}>
+                    {recipe.description}
+                  </p>
+                  <div className="badge-row">
+                    <span className="pill">
+                      <ClockIcon /> {recipe.cooking_time_minutes} min
+                    </span>
+                    <span className={`pill ${recipe.difficulty.toLowerCase()}`}>
+                      {recipe.difficulty === "EASY"
+                        ? "Easy"
+                        : recipe.difficulty === "MEDIUM"
+                          ? "Medium"
+                          : "Hard"}
+                    </span>
                   </div>
                 </div>
 

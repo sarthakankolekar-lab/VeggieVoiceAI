@@ -1,14 +1,15 @@
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import { askRecipeQuestion, explainRecipe } from "../api/client";
 import { ConversationMessage, RecommendedRecipe } from "../types/recipe";
+import { SpeechCaptureController, startSpeechCapture } from "../utils/speechInput";
 import { DishIllustration } from "./DishIllustration";
 import {
   ArrowBackIcon,
   BookmarkIcon,
   CheckIcon,
   ClockIcon,
+  FlameIcon,
   MicIcon,
-  ServingsIcon,
   StopIcon,
 } from "./Icons";
 
@@ -48,8 +49,15 @@ export function RecipeDetailsScreen({
   const [chatError, setChatError] = useState<string | null>(null);
   const [listeningQuestion, setListeningQuestion] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const speechControllerRef = useRef<SpeechCaptureController | null>(null);
 
   const normalizedUser = userIngredients.map((i) => i.trim().toLowerCase());
+
+  useEffect(() => {
+    return () => {
+      speechControllerRef.current?.stop();
+    };
+  }, []);
 
   function speakText(text: string, locale?: string) {
     if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
@@ -128,89 +136,100 @@ export function RecipeDetailsScreen({
       setVoiceNotice("Voice input is not supported in this browser. Please type your question below.");
       return;
     }
-    const SpeechCtor = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechCtor) return;
-
-    const recognition = new SpeechCtor();
-    recognition.lang = ttsLocale || "en-IN";
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
+    if (listeningQuestion && speechControllerRef.current) {
+      speechControllerRef.current.stop();
+      speechControllerRef.current = null;
+      setListeningQuestion(false);
+      return;
+    }
+    let capturedAny = false;
+    const controller = startSpeechCapture({
+      lang: ttsLocale || "en-IN",
+      onTranscript: (transcript) => {
+        capturedAny = true;
+        setQuestionInput(transcript);
+        setVoiceNotice("Listening... speak naturally or tap mic to stop.");
+      },
+      onError: (errorCode) => {
+        speechControllerRef.current = null;
+        setListeningQuestion(false);
+        setVoiceNotice(`Voice input error (${errorCode}). Please type your question.`);
+      },
+      onEnd: () => {
+        speechControllerRef.current = null;
+        setListeningQuestion(false);
+        if (capturedAny) {
+          setVoiceNotice("Heard your question. Review or tap Ask.");
+        }
+      },
+    });
+    if (!controller) return;
+    speechControllerRef.current = controller;
     setListeningQuestion(true);
     setVoiceNotice("Listening for your question...");
-
-    recognition.onresult = (event) => {
-      const transcript = event.results?.[0]?.[0]?.transcript?.trim() ?? "";
-      if (transcript) {
-        setQuestionInput(transcript);
-        setVoiceNotice("Heard your question. Review or tap Ask.");
-      }
-    };
-    recognition.onerror = (event) => {
-      setListeningQuestion(false);
-      setVoiceNotice(`Voice input error (${event.error}). Please type your question.`);
-    };
-    recognition.onend = () => {
-      setListeningQuestion(false);
-    };
-    recognition.start();
   }
 
   return (
-    <div>
-      <header className="top-app-bar">
-        <div className="top-app-bar-inner">
-          <div className="top-app-bar-left">
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={() => {
-                stopSpeaking();
-                onBack();
-              }}
-              aria-label="Back"
-            >
-              <ArrowBackIcon />
-            </button>
-            <h1 className="top-app-bar-title">{recipe.name}</h1>
-          </div>
+    <div className="details-page">
+      <div className="details-hero-wrapper">
+        <DishIllustration recipe={recipe} height={340} />
+        <div className="details-hero-actions">
           <button
             type="button"
-            className="icon-btn"
+            className="floating-circle-btn"
+            onClick={() => {
+              stopSpeaking();
+              onBack();
+            }}
+            aria-label="Back"
+          >
+            <ArrowBackIcon />
+          </button>
+          <button
+            type="button"
+            className="floating-circle-btn"
             onClick={onToggleSave}
             aria-label={isSaved ? "Remove from saved" : "Save recipe"}
           >
-            <span style={{ color: isSaved ? "var(--primary)" : "var(--text)" }}>
+            <span style={{ color: isSaved ? "#2e9e5b" : "var(--text)", display: "inline-flex" }}>
               <BookmarkIcon filled={isSaved} />
             </span>
           </button>
         </div>
-      </header>
+      </div>
 
-      <main className="main-container">
-        <DishIllustration recipe={recipe} height={170} />
+      <main className="details-sheet">
+        <div className="details-sheet-handle" aria-hidden="true" />
 
-        <div style={{ marginTop: 16 }}>
-          <span className="pill" style={{ background: "var(--secondary-container)", color: "var(--on-secondary-container)" }}>
-            AI Vegetarian
-          </span>
-          <h2 style={{ margin: "10px 0 6px", fontSize: "1.65rem", lineHeight: 1.2 }}>{recipe.name}</h2>
-          <p style={{ margin: "0 0 12px", color: "var(--text-muted)" }}>{recipe.description}</p>
+        <div style={{ marginTop: 4 }}>
+          <h1 className="details-title">{recipe.name}</h1>
+          <p className="details-subtitle">{recipe.description}</p>
 
-          <div className="badge-row">
-            <span className="pill">
-              <ClockIcon /> {recipe.cooking_time_minutes} min
-            </span>
-            <span className={`pill ${recipe.difficulty.toLowerCase()}`}>
-              {recipe.difficulty === "EASY"
-                ? "Easy"
-                : recipe.difficulty === "MEDIUM"
-                  ? "Medium"
-                  : "Hard"}
-            </span>
-            <span className="pill">
-              <ServingsIcon /> {recipe.servings} servings
-            </span>
+          <div className="details-metrics-grid">
+            <div className="metric-card green">
+              <div className="metric-icon green">
+                <ClockIcon size={24} />
+              </div>
+              <div className="metric-value green">{recipe.cooking_time_minutes} Min</div>
+              <div className="metric-label">Cooking Time</div>
+            </div>
+
+            <div className="metric-card warm">
+              <div className="metric-icon warm">
+                <FlameIcon />
+              </div>
+              <div className="metric-value warm">
+                {recipe.difficulty === "EASY"
+                  ? "Easy"
+                  : recipe.difficulty === "MEDIUM"
+                    ? "Medium"
+                    : "Hard"}{" "}
+                · {recipe.servings} Servings
+              </div>
+              <div className="metric-label">Vegetarian</div>
+            </div>
           </div>
+
           {recipe.missing_note && (
             <div className="status-banner amber">{recipe.missing_note}</div>
           )}
@@ -278,7 +297,7 @@ export function RecipeDetailsScreen({
           </div>
         )}
 
-        <h3 className="section-title">Ingredients</h3>
+        <h3 className="section-title">Ingredients:</h3>
         <div className="surface-card">
           {recipe.ingredients.map((ing, idx) => {
             const has = normalizedUser.some(
@@ -286,11 +305,13 @@ export function RecipeDetailsScreen({
             );
             return (
               <div key={idx} className="ingredient-row">
-                <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                  {has && (
+                <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  {has ? (
                     <span style={{ color: "var(--primary)", display: "inline-flex" }}>
                       <CheckIcon />
                     </span>
+                  ) : (
+                    <span className="ingredient-dot" aria-hidden="true" />
                   )}
                   <span>{ing.name}</span>
                 </span>

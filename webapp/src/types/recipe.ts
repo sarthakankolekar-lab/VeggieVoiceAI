@@ -20,6 +20,7 @@ export interface RecommendedRecipe {
   missing_note: string;
   matched_ingredients: string[];
   missing_ingredients: string[];
+  image_url?: string | null;
 }
 
 export interface RecommendResponse {
